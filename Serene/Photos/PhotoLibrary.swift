@@ -230,7 +230,7 @@ final class PhotoLibrary {
                 }
                 // Keep the photo's own crop / stamp if it had a Serene recipe.
                 var r = recipe
-                if let old = Self.recipe(from: input) { r.aspect = old.aspect; r.stamp = old.stamp } else { r.aspect = nil }
+                if let old = Self.recipe(from: input) { r.aspect = old.aspect; r.stamp = old.stamp; r.zoom = old.zoom } else { r.aspect = nil; r.zoom = nil }
                 let img = raw.oriented(forExifOrientation: input.fullSizeImageOrientation)
                 let out = RecipeRenderer.render(img, recipe: r, seed: 0)
                 let cs = CGColorSpace(name: CGColorSpace.displayP3) ?? CGColorSpaceCreateDeviceRGB()

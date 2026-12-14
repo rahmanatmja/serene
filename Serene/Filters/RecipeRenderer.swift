@@ -6,6 +6,7 @@ import UIKit
 enum RecipeRenderer {
     static func render(_ base: CIImage, recipe: FilmRecipe, seed: CGFloat) -> CIImage {
         var img = normalized(base)
+        if let z = recipe.zoom, z > 1.001 { img = zoomCrop(img, factor: z) }
         if let a = recipe.aspect { img = crop(img, aspect: a) }
         var out = FilmPipeline.apply(img, look: FilmLook.find(recipe.lookID), settings: recipe.settings, grainSeed: seed)
         if let stamp = recipe.stamp, !stamp.isEmpty { out = DateStamp.apply(stamp, to: out) }
@@ -14,6 +15,15 @@ enum RecipeRenderer {
 
     static func normalized(_ img: CIImage) -> CIImage {
         img.transformed(by: CGAffineTransform(translationX: -img.extent.minX, y: -img.extent.minY))
+    }
+
+    /// Centre crop to 1/factor of the width and height (digital zoom).
+    static func zoomCrop(_ img: CIImage, factor: Double) -> CIImage {
+        let e = img.extent
+        let w = (e.width / CGFloat(factor)).rounded(), h = (e.height / CGFloat(factor)).rounded()
+        let rect = CGRect(x: e.minX + ((e.width - w) / 2).rounded(), y: e.minY + ((e.height - h) / 2).rounded(),
+                          width: w, height: h)
+        return normalized(img.cropped(to: rect))
     }
 
     /// Centre crop to width / height = aspect.

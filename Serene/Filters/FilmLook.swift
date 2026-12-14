@@ -48,6 +48,8 @@ struct FilmRecipe: Codable, Equatable {
     var stamp: String? = nil
     /// Crop aspect (width / height), if the photo was cropped to a ratio.
     var aspect: Double? = nil
+    /// Digital zoom crop (Frame zoom style), e.g. 1.46 for 35mm on the 24mm lens.
+    var zoom: Double? = nil
 }
 
 struct FilmLook: Identifiable, Equatable, Hashable {

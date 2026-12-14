@@ -18,6 +18,40 @@ struct GridOverlay: View {
     }
 }
 
+/// Dazz-style crop frame for digital zoom / ratio, with a focal-length label.
+struct FrameOverlay: View {
+    let rect: CGRect
+    let label: String?
+
+    var body: some View {
+        GeometryReader { g in
+            ZStack {
+                // Gently dim what falls outside the shot.
+                Path { p in
+                    p.addRect(CGRect(origin: .zero, size: g.size))
+                    p.addRoundedRect(in: rect, cornerSize: CGSize(width: 18, height: 18))
+                }
+                .fill(Color.black.opacity(0.22), style: FillStyle(eoFill: true))
+
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .stroke(Color.white, lineWidth: 2.5)
+                    .frame(width: rect.width, height: rect.height)
+                    .position(x: rect.midX, y: rect.midY)
+
+                if let label {
+                    Text(label)
+                        .font(.system(size: 15, weight: .bold).monospacedDigit())
+                        .foregroundStyle(.white)
+                        .shadow(radius: 3)
+                        .position(x: rect.midX, y: max(14, rect.minY - 18))
+                }
+            }
+        }
+        .allowsHitTesting(false)
+        .animation(.easeOut(duration: 0.12), value: rect)
+    }
+}
+
 /// Horizon level: a line that tilts with the phone and turns yellow when level.
 struct LevelOverlay: View {
     @ObservedObject var level: LevelMonitor

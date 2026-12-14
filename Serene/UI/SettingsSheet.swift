@@ -6,7 +6,6 @@ struct SettingsSheet: View {
     @AppStorage("lang") private var lang = L10n.Lang.system.rawValue
     @AppStorage("showGrid") private var showGrid = false
     @AppStorage("showLevel") private var showLevel = false
-    @AppStorage("fullView") private var fullView = false
 
     var body: some View {
         NavigationStack {
@@ -22,15 +21,15 @@ struct SettingsSheet: View {
                 Section {
                     Toggle(L("Grid"), isOn: $showGrid)
                     Toggle(L("Level"), isOn: $showLevel)
-                    Picker(L("Viewfinder"), selection: $fullView) {
-                        Text(L("Frame")).tag(false)
-                        Text(L("Full screen")).tag(true)
+                    Picker(L("Digital zoom"), selection: $camera.zoomStyle) {
+                        Text(L("Frame")).tag(ZoomStyle.frame)
+                        Text(L("Full screen")).tag(ZoomStyle.full)
                     }
                     Toggle(L("Date stamp"), isOn: $camera.dateStamp)
                 } header: {
                     Text(L("Viewfinder"))
                 } footer: {
-                    Text(L("Tap to focus, hold to lock AE/AF, drag up/down to change brightness, pinch to zoom."))
+                    Text(L("Tap to focus, hold to lock AE/AF, drag up/down to change brightness, pinch to zoom.\n\nDigital zoom — Frame: the preview stays wide and a frame shows what will be captured. Full screen: the preview zooms in."))
                 }
 
                 Section {

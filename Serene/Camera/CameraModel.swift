@@ -4,6 +4,11 @@ import UIKit
 
 enum CaptureMode: String { case photo, video }
 
+enum ZoomStyle: String, CaseIterable, Identifiable {
+    case frame, full
+    var id: String { rawValue }
+}
+
 enum AspectRatio: String, CaseIterable, Identifiable {
     case r3x4 = "3:4", r2x3 = "2:3", r9x16 = "9:16", r1x1 = "1:1"
     var id: String { rawValue }
@@ -42,9 +47,10 @@ final class CameraModel: NSObject, ObservableObject {
     @Published private(set) var activePresetID: String?
 
     // MARK: UI state
-    @Published private(set) var zoomLabels: [String] = []
-    @Published private(set) var zoomIndex: Int = 0
+    /// Total zoom relative to the 1x camera (0.5 … 15).
     @Published private(set) var zoomDisplay: CGFloat = 1
+    /// Digital crop shown as a frame in the viewfinder (Frame zoom style, photo mode).
+    @Published private(set) var cropFactor: CGFloat = 1
     @Published private(set) var isZooming = false
     @Published private(set) var isCapturing = false
     @Published private(set) var lastThumbnail: UIImage?
@@ -113,6 +119,18 @@ final class CameraModel: NSObject, ObservableObject {
         }
     }
     @Published private(set) var position: AVCaptureDevice.Position = .back
+    /// Digital zoom: Frame (preview stays wide, a frame marks the crop) or Full (preview zooms in).
+    @Published var zoomStyle: ZoomStyle = ZoomStyle(rawValue: UserDefaults.standard.string(forKey: "zoomStyle") ?? "") ?? .frame {
+        didSet {
+            CameraModel.defaults.set(zoomStyle.rawValue, forKey: "zoomStyle")
+            sessionQueue.async { self.applyTotalZoom(self.totalZoom) }
+        }
+    }
+
+    /// Focal length (35mm equivalent) for the current zoom, e.g. 24, 35, 77.
+    var focalLength: Int {
+        position == .front ? 23 : Int((24 * zoomDisplay).rounded())
+    }
 
     // MARK: Capture
     let session = AVCaptureSession()
@@ -127,22 +145,21 @@ final class CameraModel: NSObject, ObservableObject {
     private var currentInput: AVCaptureDeviceInput?
     private var inFlight: [Int64: PhotoCaptureProcessor] = [:]
     private var configured = false
-    private var currentZoom: CGFloat = 1
-    private var pinchStartZoom: CGFloat = 1
     private var biasStart: Float = 0
     private var countdownTimer: Timer?
 
-    private struct Lens {
-        let label: String
+    /// An optical camera position the zoom can rest on (real lens, no crop).
+    private struct Stop {
+        let mult: CGFloat            // relative to 1x
         let device: AVCaptureDevice
-        let zoom: CGFloat
-        /// Optical multiplier of this button relative to the 1x camera.
-        let multiplier: CGFloat
+        let factor: CGFloat          // device videoZoomFactor for this lens
     }
-    private var lenses: [Lens] = []
-    /// Zoom factor that corresponds to "1x" on the current device.
+    private var stops: [Stop] = []
+    /// Device zoom factor of the 1x lens on a virtual multi-camera (1 otherwise).
     private var oneXFactor: CGFloat = 1
-    private var lensMultiplier: CGFloat = 1
+    private var totalZoom: CGFloat = 1
+    private var pinchStartZoom: CGFloat = 1
+    private var pinching = false
 
     // Recording state — touched only on videoQueue.
     private var wantsRecording = false
@@ -233,27 +250,24 @@ final class CameraModel: NSObject, ObservableObject {
         session.commitConfiguration()
     }
 
-    /// Builds the lens buttons and attaches the 1x camera. Runs on sessionQueue.
+    /// Finds the optical stops (lenses) and attaches the 1x camera. Runs on sessionQueue.
     private func setupLenses() {
-        var newLenses: [Lens] = []
-        var oneX = 0
+        var newStops: [Stop] = []
+        var virtualOneX: CGFloat = 1
 
         if position == .front {
             if let d = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .front) {
-                newLenses = [Lens(label: "1", device: d, zoom: 1, multiplier: 1)]
+                newStops = [Stop(mult: 1, device: d, factor: 1)]
             }
         } else if nativeLensesOnly {
-            let physical: [(AVCaptureDevice.DeviceType, String, CGFloat)] = [
-                (.builtInUltraWideCamera, ".5", 0.5),
-                (.builtInWideAngleCamera, "1", 1),
-                (.builtInTelephotoCamera, "3", 3),
+            let physical: [(AVCaptureDevice.DeviceType, CGFloat)] = [
+                (.builtInUltraWideCamera, 0.5), (.builtInWideAngleCamera, 1), (.builtInTelephotoCamera, 3),
             ]
-            for (type, label, mult) in physical {
+            for (type, mult) in physical {
                 if let d = AVCaptureDevice.default(type, for: .video, position: .back) {
-                    newLenses.append(Lens(label: label, device: d, zoom: 1, multiplier: mult))
+                    newStops.append(Stop(mult: mult, device: d, factor: 1))
                 }
             }
-            oneX = newLenses.firstIndex { $0.label == "1" } ?? 0
         } else {
             let discovery = AVCaptureDevice.DiscoverySession(
                 deviceTypes: [.builtInTripleCamera, .builtInDualWideCamera, .builtInDualCamera, .builtInWideAngleCamera],
@@ -262,47 +276,33 @@ final class CameraModel: NSObject, ObservableObject {
                 let sw = d.virtualDeviceSwitchOverVideoZoomFactors.map { CGFloat(truncating: $0) }
                 switch d.deviceType {
                 case .builtInTripleCamera where sw.count >= 2:
-                    let tele = sw[1] / sw[0]
-                    newLenses = [Lens(label: ".5", device: d, zoom: 1, multiplier: 1),
-                                 Lens(label: "1", device: d, zoom: sw[0], multiplier: 1),
-                                 Lens(label: "2", device: d, zoom: sw[0] * 2, multiplier: 1),
-                                 Lens(label: String(format: "%.0f", tele), device: d, zoom: sw[1], multiplier: 1)]
-                    oneX = 1
+                    newStops = [Stop(mult: 0.5, device: d, factor: 1),
+                                Stop(mult: 1, device: d, factor: sw[0]),
+                                Stop(mult: (sw[1] / sw[0]).rounded(), device: d, factor: sw[1])]
+                    virtualOneX = sw[0]
                 case .builtInDualWideCamera where sw.count >= 1:
-                    newLenses = [Lens(label: ".5", device: d, zoom: 1, multiplier: 1),
-                                 Lens(label: "1", device: d, zoom: sw[0], multiplier: 1),
-                                 Lens(label: "2", device: d, zoom: sw[0] * 2, multiplier: 1)]
-                    oneX = 1
+                    newStops = [Stop(mult: 0.5, device: d, factor: 1), Stop(mult: 1, device: d, factor: sw[0])]
+                    virtualOneX = sw[0]
                 case .builtInDualCamera where sw.count >= 1:
-                    newLenses = [Lens(label: "1", device: d, zoom: 1, multiplier: 1),
-                                 Lens(label: String(format: "%.0f", sw[0]), device: d, zoom: sw[0], multiplier: 1)]
+                    newStops = [Stop(mult: 1, device: d, factor: 1), Stop(mult: sw[0], device: d, factor: sw[0])]
                 default:
-                    newLenses = [Lens(label: "1", device: d, zoom: 1, multiplier: 1),
-                                 Lens(label: "2", device: d, zoom: 2, multiplier: 1)]
+                    newStops = [Stop(mult: 1, device: d, factor: 1)]
                 }
             }
         }
 
-        guard !newLenses.isEmpty else {
+        guard let one = newStops.first(where: { $0.mult == 1 }) ?? newStops.first else {
             DispatchQueue.main.async { self.toast = L("Camera not available") }
             return
         }
-        lenses = newLenses
-        let start = newLenses[oneX]
-        oneXFactor = (nativeLensesOnly || position == .front) ? 1 : start.zoom
+        stops = newStops
+        oneXFactor = virtualOneX
         session.beginConfiguration()
-        attach(start.device)
+        attach(one.device)
         session.commitConfiguration()
-        lensMultiplier = start.multiplier
-        applyZoom(start.zoom)
         configured = currentInput != nil
         if captureMode == .video { applyCaptureMode(.video) }
-
-        let labels = newLenses.map(\.label)
-        DispatchQueue.main.async {
-            self.zoomLabels = labels
-            self.zoomIndex = oneX
-        }
+        applyTotalZoom(1)
     }
 
     /// Swaps the active camera input. Call inside begin/commitConfiguration.
@@ -370,58 +370,90 @@ final class CameraModel: NSObject, ObservableObject {
     }
 
     // MARK: Zoom
-    func selectZoom(_ index: Int) {
-        guard index < zoomLabels.count else { return }
-        zoomIndex = index
+    /// Zoom presets for the focal-length pill: the lenses plus a 2x crop.
+    private var presets: [CGFloat] {
+        var p = stops.map(\.mult)
+        if position == .back, p.contains(1), !p.contains(2) { p.append(2) }
+        return p.sorted()
+    }
+
+    /// Tap on the focal pill: next lens / preset.
+    func nextZoomPreset() {
         sessionQueue.async {
-            guard index < self.lenses.count else { return }
-            let lens = self.lenses[index]
-            if lens.device.uniqueID != self.device?.uniqueID {
-                self.session.beginConfiguration()
-                self.attach(lens.device)
-                self.session.commitConfiguration()
-            }
-            self.lensMultiplier = lens.multiplier
-            self.applyZoom(lens.zoom)
+            let list = self.presets
+            guard !list.isEmpty else { return }
+            let next = list.first { $0 > self.totalZoom + 0.05 } ?? list[0]
+            self.applyTotalZoom(next)
         }
     }
 
-    /// Pinch: continuous zoom up to the device's maximum.
+    /// Pinch: continuous zoom up to the maximum.
     func pinch(scale: CGFloat, began: Bool) {
         sessionQueue.async {
-            if began { self.pinchStartZoom = self.currentZoom }
-            self.applyZoom(self.pinchStartZoom * scale)
+            if began { self.pinchStartZoom = self.totalZoom; self.pinching = true }
+            self.applyTotalZoom(self.pinchStartZoom * scale)
             DispatchQueue.main.async { self.isZooming = true }
         }
     }
 
     func pinchEnded() {
         sessionQueue.async {
-            // Highlight the nearest lens button.
-            var best = 0
-            var bestDist = CGFloat.greatestFiniteMagnitude
-            for (i, l) in self.lenses.enumerated() where l.device.uniqueID == self.device?.uniqueID {
-                let d = abs(log(max(l.zoom, 0.01)) - log(max(self.currentZoom, 0.01)))
-                if d < bestDist { bestDist = d; best = i }
-            }
+            self.pinching = false
             DispatchQueue.main.async {
-                self.zoomIndex = best
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { self.isZooming = false }
             }
         }
     }
 
-    private func applyZoom(_ factor: CGFloat) {
+    private var maxTotalZoom: CGFloat {
+        guard let device else { return 1 }
+        if device.isVirtualDevice { return min(device.maxAvailableVideoZoomFactor / oneXFactor, 15) }
+        return 15
+    }
+
+    /// Applies a total zoom (relative to 1x). Runs on sessionQueue.
+    /// Frame style (photo): the device rests on the nearest lens at or below the zoom,
+    /// and the rest becomes a crop shown as a frame. Full style / video: the device zooms.
+    private func applyTotalZoom(_ requested: CGFloat) {
+        guard !stops.isEmpty else { return }
+        let minZ = stops.first!.mult
+        var z = min(max(requested, minZ), maxTotalZoom)
+        let frameStyle = zoomStyle == .frame && captureMode == .photo
+
+        // Which lens: native lenses don't switch while pinching (switching swaps cameras).
+        var stop = stops.last(where: { $0.mult <= z + 0.001 }) ?? stops[0]
+        if nativeLensesOnly && pinching, let cur = stops.first(where: { $0.device.uniqueID == device?.uniqueID }) {
+            stop = cur
+            z = max(z, cur.mult)
+        }
+        if stop.device.uniqueID != device?.uniqueID {
+            session.beginConfiguration()
+            attach(stop.device)
+            session.commitConfiguration()
+        }
         guard let device else { return }
-        let z = min(max(factor, device.minAvailableVideoZoomFactor), device.maxAvailableVideoZoomFactor)
-        currentZoom = z
+
+        var deviceZoom: CGFloat
+        var crop: CGFloat = 1
+        if frameStyle {
+            deviceZoom = stop.factor
+            crop = z / stop.mult
+        } else if device.isVirtualDevice {
+            deviceZoom = z * oneXFactor
+        } else {
+            deviceZoom = z / stop.mult
+        }
+        deviceZoom = min(max(deviceZoom, device.minAvailableVideoZoomFactor), device.maxAvailableVideoZoomFactor)
         do {
             try device.lockForConfiguration()
-            device.videoZoomFactor = z
+            device.videoZoomFactor = deviceZoom
             device.unlockForConfiguration()
         } catch {}
-        let display = z / oneXFactor * lensMultiplier
-        DispatchQueue.main.async { self.zoomDisplay = display }
+        totalZoom = z
+        DispatchQueue.main.async {
+            self.zoomDisplay = z
+            self.cropFactor = crop
+        }
     }
 
     // MARK: Focus / exposure
@@ -479,6 +511,15 @@ final class CameraModel: NSObject, ObservableObject {
             device.setExposureTargetBias(b, completionHandler: nil)
             device.unlockForConfiguration()
             DispatchQueue.main.async { self.exposureBias = b }
+        }
+    }
+
+    func resetExposure() {
+        sessionQueue.async {
+            guard let device = self.device, (try? device.lockForConfiguration()) != nil else { return }
+            device.setExposureTargetBias(0, completionHandler: nil)
+            device.unlockForConfiguration()
+            DispatchQueue.main.async { self.exposureBias = 0 }
         }
     }
 
@@ -579,7 +620,7 @@ final class CameraModel: NSObject, ObservableObject {
             applySwitchingBehavior(d)
             applyFrameRate(d, video: mode == .video)
         }
-        applyZoom(currentZoom)
+        applyTotalZoom(totalZoom)
     }
 
     private func applyFrameRate(_ d: AVCaptureDevice, video: Bool) {
@@ -675,7 +716,8 @@ final class CameraModel: NSObject, ObservableObject {
         isCapturing = true
         let recipe = FilmRecipe(lookID: look.id, settings: settings,
                                 stamp: dateStamp ? DateStamp.text() : nil,
-                                aspect: ratio == .r3x4 ? nil : ratio.value)
+                                aspect: ratio == .r3x4 ? nil : ratio.value,
+                                zoom: cropFactor > 1.01 ? Double(cropFactor) : nil)
         let mode = saveMode
         let wantRAW = proRAW && position == .back
         let flash = flashMode

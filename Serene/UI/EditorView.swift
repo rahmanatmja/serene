@@ -25,6 +25,7 @@ final class EditorModel: ObservableObject {
     private var proxy: CIImage?
     private var stamp: String?
     private var aspect: Double?
+    private var zoom: Double?
     private let context = CIContext(options: [.cacheIntermediates: false])
     private let queue = DispatchQueue(label: "serene.editor", qos: .userInitiated)
     private var rendering = false
@@ -66,6 +67,7 @@ final class EditorModel: ObservableObject {
             self.hasOriginal = recipe != nil || imported != nil
             self.stamp = recipe?.stamp
             self.aspect = recipe?.aspect
+            self.zoom = recipe?.zoom
             if let recipe {
                 self.look = FilmLook.find(recipe.lookID)
                 self.settings = recipe.settings
@@ -78,7 +80,7 @@ final class EditorModel: ObservableObject {
         }
     }
 
-    var recipe: FilmRecipe { FilmRecipe(lookID: look.id, settings: settings, stamp: stamp, aspect: aspect) }
+    var recipe: FilmRecipe { FilmRecipe(lookID: look.id, settings: settings, stamp: stamp, aspect: aspect, zoom: zoom) }
 
     func select(_ l: FilmLook) {
         look = l

@@ -78,7 +78,6 @@
 "Settings" = "Pengaturan";
 "Stabilisation" = "Stabilisasi";
 "System" = "Ikuti sistem";
-"Tap to focus, hold to lock AE/AF, drag up/down to change brightness, pinch to zoom." = "Tap untuk fokus, tahan untuk kunci AE/AF, geser atas/bawah untuk mengatur terang, cubit untuk zoom.";
 "Temp" = "Suhu";
 "The photo could not be taken" = "Foto gagal diambil";
 "VIDEO" = "VIDEO";
@@ -87,3 +86,6 @@
 "Video saved to the Serene album" = "Video tersimpan di album Serene";
 "Viewfinder" = "Jendela bidik";
 "Vignette" = "Vignette";
+"Digital zoom" = "Zoom digital";
+"Ratio" = "Rasio";
+"Tap to focus, hold to lock AE/AF, drag up/down to change brightness, pinch to zoom.\n\nDigital zoom — Frame: the preview stays wide and a frame shows what will be captured. Full screen: the preview zooms in." = "Tap untuk fokus, tahan untuk kunci AE/AF, geser atas/bawah untuk mengatur terang, cubit untuk zoom.\n\nZoom digital — Bingkai: preview tetap lebar dan bingkai menunjukkan area yang terfoto. Layar penuh: preview ikut membesar.";
