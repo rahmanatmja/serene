@@ -137,33 +137,24 @@ enum FilmPipeline {
             img = f.outputImage ?? img
         }
 
-        // 8. Film grain: monochrome, softened into clumps, size relative to the frame,
-        // soft-light blended so it sits mostly in the midtones like real film.
-        if s.grain > 0.001, let noise = CIFilter.randomGenerator().outputImage {
-            let mono = CIFilter.colorMatrix()
-            mono.inputImage = noise.transformed(by: CGAffineTransform(translationX: grainSeed, y: grainSeed * 0.7))
-            mono.rVector = CIVector(x: 0, y: 1, z: 0, w: 0)
-            mono.gVector = CIVector(x: 0, y: 1, z: 0, w: 0)
-            mono.bVector = CIVector(x: 0, y: 1, z: 0, w: 0)
-            mono.aVector = CIVector(x: 0, y: 0, z: 0, w: 1)
-            if let m = mono.outputImage {
-                let size = max(1.0, unit * 1.3)
-                let clumps = m.applyingGaussianBlur(sigma: 0.65)
-                    .transformed(by: CGAffineTransform(scaleX: size, y: size))
-                    .transformed(by: CGAffineTransform(translationX: extent.minX, y: extent.minY))
-                    .cropped(to: extent)
-                // Blurred uniform noise has a std of ~0.12; scale around mid-grey.
-                let a = CGFloat(s.grain) * 0.7
-                let amp = CIFilter.colorMatrix()
-                amp.inputImage = clumps
-                amp.rVector = CIVector(x: a, y: 0, z: 0, w: 0)
-                amp.gVector = CIVector(x: 0, y: a, z: 0, w: 0)
-                amp.bVector = CIVector(x: 0, y: 0, z: a, w: 0)
-                amp.aVector = CIVector(x: 0, y: 0, z: 0, w: 1)
-                amp.biasVector = CIVector(x: 0.5 - a / 2, y: 0.5 - a / 2, z: 0.5 - a / 2, w: 0)
-                if let grain = amp.outputImage {
+        // 8. Film grain. Generated at the image's own pixel size (never upscaled, so it
+        // stays crisp), as two octaves: fine grain + a faint coarser layer for an organic
+        // texture. Each octave is normalised to a known strength, then soft-light blended
+        // in gamma space so it sits in the midtones like real film.
+        if s.grain > 0.001 {
+            let amp = CGFloat(s.grain) * 0.14
+            let fineSigma = max(0.7, 0.6 * unit)
+            let coarseSigma = max(1.6, 1.8 * unit)
+            if let fine = grainOctave(sigma: fineSigma, weight: amp * 0.95, mid: 0.5,
+                                      seed: grainSeed, extent: extent),
+               let coarse = grainOctave(sigma: coarseSigma, weight: amp * 0.22, mid: 0,
+                                        seed: grainSeed + 7919, extent: extent) {
+                let sum = CIFilter.additionCompositing()
+                sum.inputImage = coarse
+                sum.backgroundImage = fine
+                if let layer = sum.outputImage?.cropped(to: extent) {
                     let blend = CIFilter.softLightBlendMode()
-                    blend.inputImage = grain
+                    blend.inputImage = layer
                     blend.backgroundImage = img
                     img = blend.outputImage ?? img
                 }
@@ -175,5 +166,32 @@ enum FilmPipeline {
         img = toLinear.outputImage ?? img
 
         return img.cropped(to: extent)
+    }
+
+    /// Monochrome blurred noise centred on `mid` with standard deviation `weight`.
+    private static func grainOctave(sigma: CGFloat, weight: CGFloat, mid: CGFloat,
+                                    seed: CGFloat, extent: CGRect) -> CIImage? {
+        guard let noise = CIFilter.randomGenerator().outputImage else { return nil }
+        let mono = CIFilter.colorMatrix()
+        mono.inputImage = noise.transformed(by: CGAffineTransform(translationX: seed * 13, y: seed * 7))
+        mono.rVector = CIVector(x: 0, y: 1, z: 0, w: 0)
+        mono.gVector = CIVector(x: 0, y: 1, z: 0, w: 0)
+        mono.bVector = CIVector(x: 0, y: 1, z: 0, w: 0)
+        mono.aVector = CIVector(x: 0, y: 0, z: 0, w: 1)
+        guard let m = mono.outputImage else { return nil }
+        let blurred = m.applyingGaussianBlur(sigma: Double(sigma))
+            .transformed(by: CGAffineTransform(translationX: extent.minX, y: extent.minY))
+            .cropped(to: extent)
+        // Blurred uniform noise has std ≈ 0.0814 / sigma (sigma ≥ 0.7).
+        let gain = weight / (0.0814 / sigma)
+        let out = CIFilter.colorMatrix()
+        out.inputImage = blurred
+        out.rVector = CIVector(x: gain, y: 0, z: 0, w: 0)
+        out.gVector = CIVector(x: 0, y: gain, z: 0, w: 0)
+        out.bVector = CIVector(x: 0, y: 0, z: gain, w: 0)
+        out.aVector = CIVector(x: 0, y: 0, z: 0, w: 1)
+        let bias = mid - 0.5 * gain
+        out.biasVector = CIVector(x: bias, y: bias, z: bias, w: 0)
+        return out.outputImage
     }
 }

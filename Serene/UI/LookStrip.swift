@@ -44,6 +44,7 @@ struct LookSwatch: View {
         switch look.id {
         case "classic_chrome": return [Color(red: 0.35, green: 0.38, blue: 0.40), Color(red: 0.78, green: 0.72, blue: 0.62)]
         case "classic_neg":    return [Color(red: 0.18, green: 0.32, blue: 0.32), Color(red: 0.86, green: 0.70, blue: 0.64)]
+        case "nostalgic_neg":  return [Color(red: 0.30, green: 0.24, blue: 0.20), Color(red: 0.98, green: 0.76, blue: 0.48)]
         case "eterna":         return [Color(red: 0.16, green: 0.24, blue: 0.27), Color(red: 0.62, green: 0.56, blue: 0.48)]
         case "velvia":         return [Color(red: 0.05, green: 0.35, blue: 0.55), Color(red: 0.95, green: 0.35, blue: 0.15)]
         case "portra_400":     return [Color(red: 0.45, green: 0.50, blue: 0.52), Color(red: 0.96, green: 0.80, blue: 0.66)]

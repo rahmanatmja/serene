@@ -38,6 +38,8 @@ struct FilmLook: Identifiable, Equatable, Hashable {
                  defaults: FilmSettings(grain: 0.25, vignette: 0.2)),
         FilmLook(id: "classic_neg", name: "Neg", lutName: "classic_neg",
                  defaults: FilmSettings(grain: 0.3, vignette: 0.25)),
+        FilmLook(id: "nostalgic_neg", name: "Nostalgic", lutName: "nostalgic_neg",
+                 defaults: FilmSettings(grain: 0.3, halation: 0.1, vignette: 0.25)),
         FilmLook(id: "eterna", name: "Eterna", lutName: "eterna",
                  defaults: FilmSettings(grain: 0.25, halation: 0.15, vignette: 0.35)),
         FilmLook(id: "velvia", name: "Velvia", lutName: "velvia",
