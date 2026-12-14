@@ -1,12 +1,13 @@
 import Photos
+import CoreImage
 import UIKit
 
 enum LibraryError: LocalizedError {
     case notAllowed, failed
     var errorDescription: String? {
         switch self {
-        case .notAllowed: return "Izin galeri ditolak. Aktifkan di Settings > Serene > Photos."
-        case .failed: return "Gagal menyimpan foto"
+        case .notAllowed: return L("Photo access denied. Allow it in Settings > Serene > Photos.")
+        case .failed: return L("Could not save the photo")
         }
     }
 }
@@ -212,6 +213,37 @@ final class PhotoLibrary {
             if ok { completion(.success(())) } else { completion(.failure(error ?? LibraryError.failed)) }
         }
     }
+
+    /// Reads the Serene recipe stored with a photo, if any.
+    func loadRecipe(_ asset: PHAsset, completion: @escaping (FilmRecipe?) -> Void) {
+        asset.requestContentEditingInput(with: Self.editingOptions()) { input, _ in
+            completion(input.flatMap { Self.recipe(from: $0) })
+        }
+    }
+
+    /// Renders a recipe onto a photo (from its original when Serene edited it before) and saves the edit.
+    func applyRecipe(_ recipe: FilmRecipe, to asset: PHAsset, completion: @escaping (Result<Void, Error>) -> Void) {
+        asset.requestContentEditingInput(with: Self.editingOptions()) { input, _ in
+            DispatchQueue.global(qos: .userInitiated).async {
+                guard let input, let url = input.fullSizeImageURL, let raw = CIImage(contentsOf: url) else {
+                    completion(.failure(LibraryError.failed)); return
+                }
+                // Keep the photo's own crop / stamp if it had a Serene recipe.
+                var r = recipe
+                if let old = Self.recipe(from: input) { r.aspect = old.aspect; r.stamp = old.stamp } else { r.aspect = nil }
+                let img = raw.oriented(forExifOrientation: input.fullSizeImageOrientation)
+                let out = RecipeRenderer.render(img, recipe: r, seed: 0)
+                let cs = CGColorSpace(name: CGColorSpace.displayP3) ?? CGColorSpaceCreateDeviceRGB()
+                let q = [CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String): 0.92]
+                guard let jpeg = self.renderContext.jpegRepresentation(of: out, colorSpace: cs, options: q) else {
+                    completion(.failure(LibraryError.failed)); return
+                }
+                self.applyEdit(to: asset, input: input, rendered: jpeg, recipe: r, completion: completion)
+            }
+        }
+    }
+
+    private let renderContext = CIContext(options: [.cacheIntermediates: false])
 
     func delete(_ asset: PHAsset, completion: @escaping (Bool) -> Void) {
         PHPhotoLibrary.shared().performChanges({

@@ -9,10 +9,34 @@ struct FilmSettings: Codable, Equatable {
     var contrast: Double = 0        // -1...1
     var saturation: Double = 0      // -1...1
     var fade: Double = 0            // 0...1   lifted blacks
-    var grain: Double = 0           // 0...1
+    var grain: Double = 0.25        // 0...1
     var halation: Double = 0        // 0...1   red glow around highlights
     var vignette: Double = 0.25     // 0...1
     var lightLeak: Double = 0       // 0...1
+    var grainType: String = "iso400"  // see GrainType
+    var grainSize: Double = 1.0     // 0.5...2
+    var grainColor: Double = 0      // 0 mono ... 1 colour grain
+}
+
+extension FilmSettings {
+    /// Tolerant decoding: recipes saved by older versions miss newer keys.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = FilmSettings()
+        intensity = try c.decodeIfPresent(Double.self, forKey: .intensity) ?? d.intensity
+        exposure = try c.decodeIfPresent(Double.self, forKey: .exposure) ?? d.exposure
+        temperature = try c.decodeIfPresent(Double.self, forKey: .temperature) ?? d.temperature
+        contrast = try c.decodeIfPresent(Double.self, forKey: .contrast) ?? d.contrast
+        saturation = try c.decodeIfPresent(Double.self, forKey: .saturation) ?? d.saturation
+        fade = try c.decodeIfPresent(Double.self, forKey: .fade) ?? d.fade
+        grain = try c.decodeIfPresent(Double.self, forKey: .grain) ?? d.grain
+        halation = try c.decodeIfPresent(Double.self, forKey: .halation) ?? d.halation
+        vignette = try c.decodeIfPresent(Double.self, forKey: .vignette) ?? d.vignette
+        lightLeak = try c.decodeIfPresent(Double.self, forKey: .lightLeak) ?? d.lightLeak
+        grainType = try c.decodeIfPresent(String.self, forKey: .grainType) ?? d.grainType
+        grainSize = try c.decodeIfPresent(Double.self, forKey: .grainSize) ?? d.grainSize
+        grainColor = try c.decodeIfPresent(Double.self, forKey: .grainColor) ?? d.grainColor
+    }
 }
 
 /// The full description of an edit, stored with editable photos.
@@ -20,6 +44,10 @@ struct FilmRecipe: Codable, Equatable {
     var version = 1
     var lookID: String
     var settings: FilmSettings
+    /// Date stamp text burned into the photo, if any.
+    var stamp: String? = nil
+    /// Crop aspect (width / height), if the photo was cropped to a ratio.
+    var aspect: Double? = nil
 }
 
 struct FilmLook: Identifiable, Equatable, Hashable {
@@ -51,7 +79,7 @@ struct FilmLook: Identifiable, Equatable, Hashable {
 
     static func pack(_ file: String, _ name: String) -> FilmLook {
         FilmLook(id: file, name: name, kind: .pack, lutName: file,
-                 defaults: FilmSettings(grain: 0, vignette: 0.15))
+                 defaults: FilmSettings(grain: 0.15, vignette: 0.15))
     }
 
     /// Serene's own film looks.
@@ -59,25 +87,25 @@ struct FilmLook: Identifiable, Equatable, Hashable {
         FilmLook(id: "natural", name: "Natural", lutName: nil,
                  defaults: FilmSettings(grain: 0, vignette: 0)),
         FilmLook(id: "classic_chrome", name: "Chrome", lutName: "classic_chrome",
-                 defaults: FilmSettings(grain: 0, vignette: 0.2)),
+                 defaults: FilmSettings(grain: 0.25, vignette: 0.2)),
         FilmLook(id: "classic_neg", name: "Neg", lutName: "classic_neg",
-                 defaults: FilmSettings(grain: 0, vignette: 0.25)),
+                 defaults: FilmSettings(grain: 0.3, vignette: 0.25)),
         FilmLook(id: "nostalgic_neg", name: "Nostalgic", lutName: "nostalgic_neg",
-                 defaults: FilmSettings(grain: 0, vignette: 0.25)),
+                 defaults: FilmSettings(grain: 0.3, halation: 0.15, vignette: 0.25)),
         FilmLook(id: "eterna", name: "Eterna", lutName: "eterna",
-                 defaults: FilmSettings(grain: 0, vignette: 0.35)),
+                 defaults: FilmSettings(grain: 0.3, halation: 0.15, vignette: 0.3, grainType: "16mm")),
         FilmLook(id: "velvia", name: "Velvia", lutName: "velvia",
-                 defaults: FilmSettings(grain: 0, vignette: 0.2)),
+                 defaults: FilmSettings(grain: 0.15, vignette: 0.2, grainType: "fine")),
         FilmLook(id: "portra_400", name: "Portra", lutName: "portra_400",
-                 defaults: FilmSettings(fade: 0.15, grain: 0, vignette: 0.2)),
+                 defaults: FilmSettings(fade: 0.15, grain: 0.35, vignette: 0.2)),
         FilmLook(id: "gold_200", name: "Gold", lutName: "gold_200",
-                 defaults: FilmSettings(fade: 0.1, grain: 0, vignette: 0.3, lightLeak: 0.15)),
+                 defaults: FilmSettings(fade: 0.1, grain: 0.35, vignette: 0.25, lightLeak: 0.15)),
         FilmLook(id: "cinestill_800t", name: "800T", lutName: "cinestill_800t",
-                 defaults: FilmSettings(grain: 0, vignette: 0.3)),
+                 defaults: FilmSettings(grain: 0.4, halation: 0.5, vignette: 0.25, grainType: "push")),
         FilmLook(id: "ccd_2005", name: "CCD", lutName: "ccd_2005",
                  defaults: FilmSettings(contrast: 0.1, grain: 0, vignette: 0.1)),
         FilmLook(id: "acros", name: "Acros", lutName: "acros",
-                 defaults: FilmSettings(grain: 0, vignette: 0.35)),
+                 defaults: FilmSettings(grain: 0.45, vignette: 0.3, grainType: "push")),
     ]
 
     /// Curated pack from Rahman's own LUT folders (rough ones pre-smoothed).

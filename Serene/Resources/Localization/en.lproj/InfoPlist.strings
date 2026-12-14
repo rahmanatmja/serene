@@ -1,0 +1,4 @@
+"NSCameraUsageDescription" = "Serene needs the camera to take photos and videos.";
+"NSMicrophoneUsageDescription" = "Serene records sound in video mode.";
+"NSPhotoLibraryAddUsageDescription" = "Serene saves your photos and videos to the library.";
+"NSPhotoLibraryUsageDescription" = "Serene opens the Serene album for its gallery and re-editing.";

@@ -1,0 +1,72 @@
+import CoreImage
+import UIKit
+
+/// Renders a full recipe (crop ratio → film look → date stamp). Shared by capture,
+/// the editor and "paste recipe" in the gallery.
+enum RecipeRenderer {
+    static func render(_ base: CIImage, recipe: FilmRecipe, seed: CGFloat) -> CIImage {
+        var img = normalized(base)
+        if let a = recipe.aspect { img = crop(img, aspect: a) }
+        var out = FilmPipeline.apply(img, look: FilmLook.find(recipe.lookID), settings: recipe.settings, grainSeed: seed)
+        if let stamp = recipe.stamp, !stamp.isEmpty { out = DateStamp.apply(stamp, to: out) }
+        return out
+    }
+
+    static func normalized(_ img: CIImage) -> CIImage {
+        img.transformed(by: CGAffineTransform(translationX: -img.extent.minX, y: -img.extent.minY))
+    }
+
+    /// Centre crop to width / height = aspect.
+    static func crop(_ img: CIImage, aspect: Double) -> CIImage {
+        let e = img.extent
+        guard e.width > 0, e.height > 0, aspect > 0 else { return img }
+        let current = e.width / e.height
+        var rect = e
+        if current > CGFloat(aspect) {
+            let w = (e.height * CGFloat(aspect)).rounded()
+            rect = CGRect(x: e.minX + ((e.width - w) / 2).rounded(), y: e.minY, width: w, height: e.height)
+        } else if current < CGFloat(aspect) {
+            let h = (e.width / CGFloat(aspect)).rounded()
+            rect = CGRect(x: e.minX, y: e.minY + ((e.height - h) / 2).rounded(), width: e.width, height: h)
+        }
+        return normalized(img.cropped(to: rect))
+    }
+}
+
+/// Orange "digital" date stamp in the bottom-right corner, like old point-and-shoots.
+enum DateStamp {
+    static func text(for date: Date = Date()) -> String {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "''yy  MM  dd"
+        return f.string(from: date)
+    }
+
+    static func apply(_ text: String, to image: CIImage) -> CIImage {
+        let e = image.extent
+        let fontSize = max(e.width, e.height) * 0.028
+        let font = UIFont.monospacedDigitSystemFont(ofSize: fontSize, weight: .semibold)
+        let color = UIColor(red: 1.0, green: 0.56, blue: 0.16, alpha: 0.92)
+        let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color, .kern: fontSize * 0.08]
+        let str = NSAttributedString(string: text, attributes: attrs)
+        let size = str.size()
+        let pad = fontSize * 0.6
+        let canvas = CGSize(width: ceil(size.width + pad * 2), height: ceil(size.height + pad * 2))
+
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = false
+        let rendered = UIGraphicsImageRenderer(size: canvas, format: format).image { ctx in
+            ctx.cgContext.setShadow(offset: .zero, blur: fontSize * 0.35, color: color.withAlphaComponent(0.8).cgColor)
+            str.draw(at: CGPoint(x: pad, y: pad))
+        }
+        guard let cg = rendered.cgImage else { return image }
+        let margin = min(e.width, e.height) * 0.045
+        let stamp = CIImage(cgImage: cg).transformed(by: CGAffineTransform(
+            translationX: e.maxX - canvas.width - margin + pad, y: e.minY + margin - pad))
+        let over = CIFilter(name: "CISourceOverCompositing")
+        over?.setValue(stamp, forKey: kCIInputImageKey)
+        over?.setValue(image, forKey: kCIInputBackgroundImageKey)
+        return over?.outputImage?.cropped(to: e) ?? image
+    }
+}

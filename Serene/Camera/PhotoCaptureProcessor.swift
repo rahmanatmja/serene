@@ -14,8 +14,8 @@ enum CaptureError: LocalizedError {
     case noData, renderFailed
     var errorDescription: String? {
         switch self {
-        case .noData: return "Foto gagal diambil"
-        case .renderFailed: return "Gagal memproses foto"
+        case .noData: return L("The photo could not be taken")
+        case .renderFailed: return L("Could not process the photo")
         }
     }
 }
@@ -76,12 +76,8 @@ final class PhotoCaptureProcessor: NSObject, AVCapturePhotoCaptureDelegate {
             image = out
         }
         if image == nil { image = processed }
-        guard var base = image else { completion(.failure(CaptureError.renderFailed)); return }
-        base = base.transformed(by: CGAffineTransform(translationX: -base.extent.minX, y: -base.extent.minY))
-
-        let look = FilmLook.find(recipe.lookID)
-        let filtered = FilmPipeline.apply(base, look: look, settings: recipe.settings,
-                                          grainSeed: CGFloat.random(in: 0...500))
+        guard let base = image else { completion(.failure(CaptureError.renderFailed)); return }
+        let filtered = RecipeRenderer.render(base, recipe: recipe, seed: CGFloat.random(in: 0...500))
 
         var props = processed?.properties ?? base.properties
         props[kCGImagePropertyOrientation as String] = 1

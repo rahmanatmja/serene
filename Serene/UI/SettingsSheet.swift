@@ -3,39 +3,85 @@ import SwiftUI
 struct SettingsSheet: View {
     @ObservedObject var camera: CameraModel
     @Environment(\.dismiss) private var dismiss
+    @AppStorage("lang") private var lang = L10n.Lang.system.rawValue
+    @AppStorage("showGrid") private var showGrid = false
+    @AppStorage("showLevel") private var showLevel = false
+    @AppStorage("fullView") private var fullView = false
 
     var body: some View {
         NavigationStack {
             Form {
                 Section {
-                    Toggle("Macro otomatis", isOn: $camera.macroEnabled)
-                        .disabled(camera.nativeLensesOnly)
-                    Toggle("Lensa native saja", isOn: $camera.nativeLensesOnly)
-                    Toggle("Apple ProRAW", isOn: $camera.proRAW)
-                        .disabled(!camera.proRAWSupported)
+                    Picker(L("Language"), selection: $lang) {
+                        Text(L("System")).tag(L10n.Lang.system.rawValue)
+                        Text("Bahasa Indonesia").tag(L10n.Lang.id.rawValue)
+                        Text("English").tag(L10n.Lang.en.rawValue)
+                    }
+                } header: { Text(L("Language")) }
+
+                Section {
+                    Toggle(L("Grid"), isOn: $showGrid)
+                    Toggle(L("Level"), isOn: $showLevel)
+                    Picker(L("Viewfinder"), selection: $fullView) {
+                        Text(L("Frame")).tag(false)
+                        Text(L("Full screen")).tag(true)
+                    }
+                    Toggle(L("Date stamp"), isOn: $camera.dateStamp)
                 } header: {
-                    Text("Kamera")
+                    Text(L("Viewfinder"))
                 } footer: {
-                    Text("Macro otomatis: kamera pindah ke ultra wide saat objek dekat. Matikan kalau nggak mau gambar tiba-tiba ganti lensa.\n\nLensa native saja: tombol .5 / 1 / 3 selalu pakai lensa aslinya. Tele 3x nggak akan diganti crop dari lensa utama walau gelap. Tombol 2x (crop) disembunyikan, dan macro otomatis mati.\n\nApple ProRAW: foto diambil dalam RAW (DNG). Mode Bake: look diolah dari RAW lalu disimpan HEIC. Mode Editable: DNG asli ikut disimpan (file besar, ±25 MB per foto).")
+                    Text(L("Tap to focus, hold to lock AE/AF, drag up/down to change brightness, pinch to zoom."))
                 }
 
                 Section {
-                    Picker("Mode simpan", selection: $camera.saveMode) {
-                        ForEach(SaveMode.allCases) { m in
-                            Text(m.title).tag(m)
-                        }
+                    Toggle(L("Automatic macro"), isOn: $camera.macroEnabled)
+                        .disabled(camera.nativeLensesOnly)
+                    Toggle(L("Native lenses only"), isOn: $camera.nativeLensesOnly)
+                    Toggle("Apple ProRAW", isOn: $camera.proRAW)
+                        .disabled(!camera.proRAWSupported)
+                } header: {
+                    Text(L("Camera"))
+                } footer: {
+                    Text(L("Automatic macro: the camera switches to the ultra wide when you get close. Turn it off to stop sudden lens changes.\n\nNative lenses only: .5 / 1 / 3 always use the real lens, so 3x never falls back to a crop of the main camera in low light. The cropped 2x button is hidden.\n\nApple ProRAW: in Bake mode the look is developed from RAW; in Editable mode the DNG (about 25 MB) is kept."))
+                }
+
+                Section {
+                    Toggle("4K", isOn: $camera.video4K)
+                    Picker(L("Frame rate"), selection: $camera.videoFPS) {
+                        Text("24 fps").tag(24)
+                        Text("30 fps").tag(30)
+                    }
+                    Toggle(L("Stabilisation"), isOn: $camera.stabilization)
+                } header: {
+                    Text(L("Video"))
+                } footer: {
+                    Text(L("4K applies the look to every frame live, which is heavy: if the video stutters, use 1080p."))
+                }
+
+                Section {
+                    Picker(L("Save mode"), selection: $camera.saveMode) {
+                        ForEach(SaveMode.allCases) { m in Text(L(m.title)).tag(m) }
                     }
                 } header: {
-                    Text("Simpan")
+                    Text(L("Saving"))
                 } footer: {
-                    Text("Bake: filter langsung dicetak, foto asli tidak disimpan (hemat).\nEditable: foto asli disimpan bersama resep filter, bisa diedit ulang di galeri Serene atau di-revert di app Photos.\n\nSemua foto masuk album \"Serene\" di Photos.")
+                    Text(L("Bake: the look is burned in and the original is not kept (smaller).\nEditable: the original is kept with the look recipe, so you can re-edit it in Serene or revert it in Photos.\n\nEverything goes to the \"Serene\" album in Photos."))
+                }
+
+                Section {
+                    HStack {
+                        Text(L("Version"))
+                        Spacer()
+                        Text(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "")
+                            .foregroundStyle(.secondary)
+                    }
                 }
             }
-            .navigationTitle("Pengaturan")
+            .navigationTitle(L("Settings"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Selesai") { dismiss() }
+                    Button(L("Done")) { dismiss() }
                 }
             }
         }

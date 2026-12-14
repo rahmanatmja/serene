@@ -1,0 +1,4 @@
+"NSCameraUsageDescription" = "Serene butuh kamera untuk mengambil foto dan video.";
+"NSMicrophoneUsageDescription" = "Serene merekam suara saat mode video.";
+"NSPhotoLibraryAddUsageDescription" = "Serene menyimpan hasil foto dan video ke galeri.";
+"NSPhotoLibraryUsageDescription" = "Serene membuka album Serene untuk galeri dan edit ulang.";
