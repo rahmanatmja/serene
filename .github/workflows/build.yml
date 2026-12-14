@@ -56,4 +56,5 @@ jobs:
           name: Serene build ${{ github.run_number }}
           body: Unsigned IPA. Install with Sideloadly / AltStore / LiveContainer.
           files: Serene.ipa
-          prerelease: true
+          prerelease: false
+          make_latest: true
