@@ -3,6 +3,13 @@ import CoreImage
 import ImageIO
 import UIKit
 
+enum SaveMode: String, CaseIterable, Identifiable {
+    case bake, editable
+    var id: String { rawValue }
+    var title: String { self == .bake ? "Bake" : "Editable" }
+    var badge: String { self == .bake ? "BAKE" : "EDIT" }
+}
+
 enum CaptureError: LocalizedError {
     case noData, renderFailed
     var errorDescription: String? {
@@ -14,16 +21,19 @@ enum CaptureError: LocalizedError {
 }
 
 /// Receives one photo, applies the film look at full resolution and saves it.
-/// v0.1 = "Bake" mode: only the filtered photo is kept.
+/// Bake: only the filtered HEIC is stored.
+/// Editable: the untouched original is stored with the recipe, plus a rendered preview.
 final class PhotoCaptureProcessor: NSObject, AVCapturePhotoCaptureDelegate {
     private let recipe: FilmRecipe
+    private let mode: SaveMode
     private let context: CIContext
     private let queue: DispatchQueue
     private let completion: (Result<UIImage, Error>) -> Void
 
-    init(recipe: FilmRecipe, context: CIContext, queue: DispatchQueue,
+    init(recipe: FilmRecipe, mode: SaveMode, context: CIContext, queue: DispatchQueue,
          completion: @escaping (Result<UIImage, Error>) -> Void) {
         self.recipe = recipe
+        self.mode = mode
         self.context = context
         self.queue = queue
         self.completion = completion
@@ -39,34 +49,41 @@ final class PhotoCaptureProcessor: NSObject, AVCapturePhotoCaptureDelegate {
         guard var image = CIImage(data: data, options: [.applyOrientationProperty: true]) else {
             completion(.failure(CaptureError.renderFailed)); return
         }
-        // Normalise origin after orientation is applied.
         image = image.transformed(by: CGAffineTransform(translationX: -image.extent.minX, y: -image.extent.minY))
 
         let look = FilmLook.find(recipe.lookID)
-        let output = FilmPipeline.apply(image, look: look, settings: recipe.settings,
-                                        grainSeed: CGFloat.random(in: 0...500))
+        let filtered = FilmPipeline.apply(image, look: look, settings: recipe.settings,
+                                          grainSeed: CGFloat.random(in: 0...500))
 
-        // Keep EXIF etc., but orientation is now baked in.
         var props = image.properties
         props[kCGImagePropertyOrientation as String] = 1
         if var tiff = props[kCGImagePropertyTIFFDictionary as String] as? [String: Any] {
             tiff[kCGImagePropertyTIFFOrientation as String] = 1
             props[kCGImagePropertyTIFFDictionary as String] = tiff
         }
-        let final = output.settingProperties(props)
-
+        let final = filtered.settingProperties(props)
         let colorSpace = CGColorSpace(name: CGColorSpace.displayP3) ?? CGColorSpaceCreateDeviceRGB()
         let quality = [CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String): 0.92]
-        guard let heic = context.heifRepresentation(of: final, format: .RGBA8, colorSpace: colorSpace, options: quality) else {
-            completion(.failure(CaptureError.renderFailed)); return
-        }
+        let thumb = makeThumbnail(filtered) ?? UIImage()
 
-        let thumb = makeThumbnail(output)
-        PhotoSaver.save(heic, uti: "public.heic") { result in
+        let finish: (Result<Void, Error>) -> Void = { result in
             switch result {
-            case .success: self.completion(.success(thumb ?? UIImage()))
+            case .success: self.completion(.success(thumb))
             case .failure(let e): self.completion(.failure(e))
             }
+        }
+
+        switch mode {
+        case .bake:
+            guard let heic = context.heifRepresentation(of: final, format: .RGBA8, colorSpace: colorSpace, options: quality) else {
+                completion(.failure(CaptureError.renderFailed)); return
+            }
+            PhotoLibrary.shared.saveBaked(heic, uti: "public.heic", completion: finish)
+        case .editable:
+            guard let jpeg = context.jpegRepresentation(of: final, colorSpace: colorSpace, options: quality) else {
+                completion(.failure(CaptureError.renderFailed)); return
+            }
+            PhotoLibrary.shared.saveEditable(original: data, rendered: jpeg, recipe: recipe, completion: finish)
         }
     }
 

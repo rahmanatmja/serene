@@ -48,30 +48,7 @@ enum FilmPipeline {
             }
         }
 
-        // 3. Contrast / saturation
-        if abs(s.contrast) > 0.001 || abs(s.saturation) > 0.001 {
-            let f = CIFilter.colorControls()
-            f.inputImage = img
-            f.contrast = Float(1 + s.contrast * 0.5)
-            f.saturation = Float(1 + s.saturation)
-            f.brightness = 0
-            img = f.outputImage ?? img
-        }
-
-        // 4. Fade (lifted blacks)
-        if s.fade > 0.001 {
-            let a = CGFloat(s.fade) * 0.12
-            let f = CIFilter.colorMatrix()
-            f.inputImage = img
-            f.rVector = CIVector(x: 1 - a, y: 0, z: 0, w: 0)
-            f.gVector = CIVector(x: 0, y: 1 - a, z: 0, w: 0)
-            f.bVector = CIVector(x: 0, y: 0, z: 1 - a, w: 0)
-            f.aVector = CIVector(x: 0, y: 0, z: 0, w: 1)
-            f.biasVector = CIVector(x: a, y: a, z: a * 0.9, w: 0)
-            img = f.outputImage ?? img
-        }
-
-        // 5. Halation: red-orange glow bleeding out of bright highlights
+        // 3. Halation: red-orange glow bleeding out of bright highlights
         if s.halation > 0.001 {
             let k = CGFloat(4.0)
             let t: CGFloat = 0.72
@@ -106,7 +83,7 @@ enum FilmPipeline {
             }
         }
 
-        // 6. Light leak from the top-right corner
+        // 4. Light leak from the top-right corner
         if s.lightLeak > 0.001 {
             let grad = CIFilter.radialGradient()
             grad.center = CGPoint(x: extent.maxX, y: extent.minY + extent.height * 0.82)
@@ -122,37 +99,80 @@ enum FilmPipeline {
             }
         }
 
+        // --- From here on, work in perceptual (sRGB gamma) space, so tone and
+        // grain behave like they do in an editor instead of exploding in shadows.
+        let toGamma = CIFilter.linearToSRGBToneCurve()
+        toGamma.inputImage = img
+        img = toGamma.outputImage ?? img
+
+        // 5. Contrast / saturation
+        if abs(s.contrast) > 0.001 || abs(s.saturation) > 0.001 {
+            let f = CIFilter.colorControls()
+            f.inputImage = img
+            f.contrast = Float(1 + s.contrast * 0.5)
+            f.saturation = Float(1 + s.saturation)
+            f.brightness = 0
+            img = f.outputImage ?? img
+        }
+
+        // 6. Fade (lifted blacks)
+        if s.fade > 0.001 {
+            let a = CGFloat(s.fade) * 0.14
+            let f = CIFilter.colorMatrix()
+            f.inputImage = img
+            f.rVector = CIVector(x: 1 - a, y: 0, z: 0, w: 0)
+            f.gVector = CIVector(x: 0, y: 1 - a, z: 0, w: 0)
+            f.bVector = CIVector(x: 0, y: 0, z: 1 - a, w: 0)
+            f.aVector = CIVector(x: 0, y: 0, z: 0, w: 1)
+            f.biasVector = CIVector(x: a, y: a, z: a * 0.92, w: 0)
+            img = f.outputImage ?? img
+        }
+
         // 7. Vignette
         if s.vignette > 0.001 {
             let f = CIFilter.vignette()
             f.inputImage = img
-            f.intensity = Float(s.vignette * 1.6)
-            f.radius = 1.6
+            f.intensity = Float(s.vignette)
+            f.radius = 1.8
             img = f.outputImage ?? img
         }
 
-        // 8. Grain (monochrome noise, soft-light blended)
+        // 8. Film grain: monochrome, softened into clumps, size relative to the frame,
+        // soft-light blended so it sits mostly in the midtones like real film.
         if s.grain > 0.001, let noise = CIFilter.randomGenerator().outputImage {
-            let size = max(1, unit * 1.1)
-            let shifted = noise
-                .transformed(by: CGAffineTransform(translationX: grainSeed, y: grainSeed * 0.7))
-                .transformed(by: CGAffineTransform(scaleX: size, y: size))
-                .transformed(by: CGAffineTransform(translationX: extent.minX, y: extent.minY))
-            let a = CGFloat(s.grain) * 0.45
-            let m = CIFilter.colorMatrix()
-            m.inputImage = shifted
-            m.rVector = CIVector(x: a, y: 0, z: 0, w: 0)
-            m.gVector = CIVector(x: a, y: 0, z: 0, w: 0)
-            m.bVector = CIVector(x: a, y: 0, z: 0, w: 0)
-            m.aVector = CIVector(x: 0, y: 0, z: 0, w: 1)
-            m.biasVector = CIVector(x: 0.5 - a / 2, y: 0.5 - a / 2, z: 0.5 - a / 2, w: 0)
-            if let grain = m.outputImage?.cropped(to: extent) {
-                let blend = CIFilter.softLightBlendMode()
-                blend.inputImage = grain
-                blend.backgroundImage = img
-                img = blend.outputImage ?? img
+            let mono = CIFilter.colorMatrix()
+            mono.inputImage = noise.transformed(by: CGAffineTransform(translationX: grainSeed, y: grainSeed * 0.7))
+            mono.rVector = CIVector(x: 0, y: 1, z: 0, w: 0)
+            mono.gVector = CIVector(x: 0, y: 1, z: 0, w: 0)
+            mono.bVector = CIVector(x: 0, y: 1, z: 0, w: 0)
+            mono.aVector = CIVector(x: 0, y: 0, z: 0, w: 1)
+            if let m = mono.outputImage {
+                let size = max(1.0, unit * 1.3)
+                let clumps = m.applyingGaussianBlur(sigma: 0.65)
+                    .transformed(by: CGAffineTransform(scaleX: size, y: size))
+                    .transformed(by: CGAffineTransform(translationX: extent.minX, y: extent.minY))
+                    .cropped(to: extent)
+                // Blurred uniform noise has a std of ~0.12; scale around mid-grey.
+                let a = CGFloat(s.grain) * 0.7
+                let amp = CIFilter.colorMatrix()
+                amp.inputImage = clumps
+                amp.rVector = CIVector(x: a, y: 0, z: 0, w: 0)
+                amp.gVector = CIVector(x: 0, y: a, z: 0, w: 0)
+                amp.bVector = CIVector(x: 0, y: 0, z: a, w: 0)
+                amp.aVector = CIVector(x: 0, y: 0, z: 0, w: 1)
+                amp.biasVector = CIVector(x: 0.5 - a / 2, y: 0.5 - a / 2, z: 0.5 - a / 2, w: 0)
+                if let grain = amp.outputImage {
+                    let blend = CIFilter.softLightBlendMode()
+                    blend.inputImage = grain
+                    blend.backgroundImage = img
+                    img = blend.outputImage ?? img
+                }
             }
         }
+
+        let toLinear = CIFilter.sRGBToneCurveToLinear()
+        toLinear.inputImage = img
+        img = toLinear.outputImage ?? img
 
         return img.cropped(to: extent)
     }

@@ -1,0 +1,218 @@
+import Photos
+import UIKit
+
+enum LibraryError: LocalizedError {
+    case notAllowed, failed
+    var errorDescription: String? {
+        switch self {
+        case .notAllowed: return "Izin galeri ditolak. Aktifkan di Settings > Serene > Photos."
+        case .failed: return "Gagal menyimpan foto"
+        }
+    }
+}
+
+/// Everything that touches the iPhone photo library.
+/// Photos are always added to the "Serene" album.
+/// Editable photos keep the original + a Serene recipe (PHAdjustmentData),
+/// so Photos shows the filtered version but Serene can re-edit or Photos can revert.
+final class PhotoLibrary {
+    static let shared = PhotoLibrary()
+    static let albumTitle = "Serene"
+    static let formatID = "com.rahmanatmja.serene.recipe"
+    static let formatVersion = "1"
+
+    var isAuthorized: Bool {
+        let s = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+        return s == .authorized || s == .limited
+    }
+
+    func authorize(_ done: @escaping (Bool) -> Void) {
+        PHPhotoLibrary.requestAuthorization(for: .readWrite) { s in
+            done(s == .authorized || s == .limited)
+        }
+    }
+
+    // MARK: Album
+    func album() -> PHAssetCollection? {
+        if let id = UserDefaults.standard.string(forKey: "albumID"),
+           let c = PHAssetCollection.fetchAssetCollections(withLocalIdentifiers: [id], options: nil).firstObject {
+            return c
+        }
+        let opts = PHFetchOptions()
+        opts.predicate = NSPredicate(format: "title = %@", Self.albumTitle)
+        let found = PHAssetCollection.fetchAssetCollections(with: .album, subtype: .albumRegular, options: opts).firstObject
+        if let found { UserDefaults.standard.set(found.localIdentifier, forKey: "albumID") }
+        return found
+    }
+
+    /// Must be called off the main thread.
+    private func ensureAlbum() -> PHAssetCollection? {
+        if let a = album() { return a }
+        var id: String?
+        try? PHPhotoLibrary.shared().performChangesAndWait {
+            id = PHAssetCollectionChangeRequest
+                .creationRequestForAssetCollection(withTitle: Self.albumTitle)
+                .placeholderForCreatedAssetCollection.localIdentifier
+        }
+        guard let id,
+              let c = PHAssetCollection.fetchAssetCollections(withLocalIdentifiers: [id], options: nil).firstObject
+        else { return nil }
+        UserDefaults.standard.set(id, forKey: "albumID")
+        return c
+    }
+
+    func albumAssets() -> [PHAsset] {
+        guard let album = album() else { return [] }
+        let opts = PHFetchOptions()
+        opts.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
+        let result = PHAsset.fetchAssets(in: album, options: opts)
+        var out: [PHAsset] = []
+        out.reserveCapacity(result.count)
+        result.enumerateObjects { a, _, _ in out.append(a) }
+        return out
+    }
+
+    // MARK: Saving
+    /// Creates one asset in the library + Serene album. Returns its local identifier.
+    private func create(_ build: @escaping (PHAssetCreationRequest) -> Void) throws -> String? {
+        let album = ensureAlbum()
+        var id: String?
+        try PHPhotoLibrary.shared().performChangesAndWait {
+            let req = PHAssetCreationRequest.forAsset()
+            build(req)
+            id = req.placeholderForCreatedAsset?.localIdentifier
+            if let album, let p = req.placeholderForCreatedAsset {
+                PHAssetCollectionChangeRequest(for: album)?.addAssets([p] as NSArray)
+            }
+        }
+        return id
+    }
+
+    /// Bake mode: only the filtered photo is stored.
+    func saveBaked(_ data: Data, uti: String, completion: @escaping (Result<Void, Error>) -> Void) {
+        authorize { ok in
+            guard ok else { completion(.failure(LibraryError.notAllowed)); return }
+            do {
+                _ = try self.create { req in
+                    let o = PHAssetResourceCreationOptions()
+                    o.uniformTypeIdentifier = uti
+                    req.addResource(with: .photo, data: data, options: o)
+                }
+                completion(.success(()))
+            } catch {
+                completion(.failure(error))
+            }
+        }
+    }
+
+    /// Editable mode: original + rendered + recipe in a single asset.
+    /// Falls back to "save original, then apply edit" if Photos rejects the one-step form.
+    func saveEditable(original: Data, rendered: Data, recipe: FilmRecipe,
+                      completion: @escaping (Result<Void, Error>) -> Void) {
+        authorize { ok in
+            guard ok else { completion(.failure(LibraryError.notAllowed)); return }
+            guard let recipeData = try? JSONEncoder().encode(recipe) else {
+                completion(.failure(LibraryError.failed)); return
+            }
+            do {
+                let plist = try self.adjustmentPlist(recipeData)
+                _ = try self.create { req in
+                    req.addResource(with: .photo, data: original, options: nil)
+                    let r = PHAssetResourceCreationOptions()
+                    r.uniformTypeIdentifier = "public.jpeg"
+                    req.addResource(with: .fullSizePhoto, data: rendered, options: r)
+                    req.addResource(with: .adjustmentData, data: plist, options: nil)
+                }
+                completion(.success(()))
+            } catch {
+                // Two-step fallback.
+                do {
+                    guard let id = try self.create({ req in
+                        req.addResource(with: .photo, data: original, options: nil)
+                    }), let asset = PHAsset.fetchAssets(withLocalIdentifiers: [id], options: nil).firstObject else {
+                        completion(.failure(LibraryError.failed)); return
+                    }
+                    self.applyEdit(to: asset, rendered: rendered, recipe: recipe, completion: completion)
+                } catch {
+                    completion(.failure(error))
+                }
+            }
+        }
+    }
+
+    private func adjustmentPlist(_ recipeData: Data) throws -> Data {
+        let dict: [String: Any] = [
+            "adjustmentFormatIdentifier": Self.formatID,
+            "adjustmentFormatVersion": Self.formatVersion,
+            "adjustmentData": recipeData,
+            "adjustmentBaseVersion": 0,
+            "adjustmentEditorBundleID": Bundle.main.bundleIdentifier ?? "com.rahmanatmja.serene",
+            "adjustmentTimestamp": Date(),
+        ]
+        return try PropertyListSerialization.data(fromPropertyList: dict, format: .xml, options: 0)
+    }
+
+    // MARK: Editing
+    static func editingOptions() -> PHContentEditingInputRequestOptions {
+        let opts = PHContentEditingInputRequestOptions()
+        opts.isNetworkAccessAllowed = true
+        opts.canHandleAdjustmentData = { $0.formatIdentifier == PhotoLibrary.formatID }
+        return opts
+    }
+
+    static func recipe(from input: PHContentEditingInput) -> FilmRecipe? {
+        guard let adj = input.adjustmentData, adj.formatIdentifier == formatID else { return nil }
+        return try? JSONDecoder().decode(FilmRecipe.self, from: adj.data)
+    }
+
+    func applyEdit(to asset: PHAsset, rendered: Data, recipe: FilmRecipe,
+                   completion: @escaping (Result<Void, Error>) -> Void) {
+        asset.requestContentEditingInput(with: Self.editingOptions()) { input, _ in
+            guard let input else { completion(.failure(LibraryError.failed)); return }
+            self.applyEdit(to: asset, input: input, rendered: rendered, recipe: recipe, completion: completion)
+        }
+    }
+
+    func applyEdit(to asset: PHAsset, input: PHContentEditingInput, rendered: Data, recipe: FilmRecipe,
+                   completion: @escaping (Result<Void, Error>) -> Void) {
+        guard let recipeData = try? JSONEncoder().encode(recipe) else {
+            completion(.failure(LibraryError.failed)); return
+        }
+        let output = PHContentEditingOutput(contentEditingInput: input)
+        output.adjustmentData = PHAdjustmentData(formatIdentifier: Self.formatID,
+                                                 formatVersion: Self.formatVersion,
+                                                 data: recipeData)
+        do {
+            try rendered.write(to: output.renderedContentURL)
+        } catch {
+            completion(.failure(error)); return
+        }
+        PHPhotoLibrary.shared().performChanges({
+            PHAssetChangeRequest(for: asset).contentEditingOutput = output
+        }) { ok, error in
+            if ok { completion(.success(())) } else { completion(.failure(error ?? LibraryError.failed)) }
+        }
+    }
+
+    func delete(_ asset: PHAsset, completion: @escaping (Bool) -> Void) {
+        PHPhotoLibrary.shared().performChanges({
+            PHAssetChangeRequest.deleteAssets([asset] as NSArray)
+        }) { ok, _ in DispatchQueue.main.async { completion(ok) } }
+    }
+
+    // MARK: Images
+    func thumbnail(for asset: PHAsset, size: CGSize, completion: @escaping (UIImage?) -> Void) {
+        let o = PHImageRequestOptions()
+        o.deliveryMode = .opportunistic
+        o.isNetworkAccessAllowed = true
+        o.resizeMode = .fast
+        PHImageManager.default().requestImage(for: asset, targetSize: size, contentMode: .aspectFill, options: o) { img, _ in
+            completion(img)
+        }
+    }
+
+    func latestThumbnail(completion: @escaping (UIImage?) -> Void) {
+        guard isAuthorized, let first = albumAssets().first else { completion(nil); return }
+        thumbnail(for: first, size: CGSize(width: 200, height: 200), completion: completion)
+    }
+}
