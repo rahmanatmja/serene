@@ -21,15 +21,19 @@ struct SettingsSheet: View {
                 Section {
                     Toggle(L("Grid"), isOn: $showGrid)
                     Toggle(L("Level"), isOn: $showLevel)
+                    Picker(L("Viewfinder"), selection: $camera.fullLayout) {
+                        Text(L("Card")).tag(false)
+                        Text(L("Full screen")).tag(true)
+                    }
                     Picker(L("Digital zoom"), selection: $camera.zoomStyle) {
                         Text(L("Frame")).tag(ZoomStyle.frame)
-                        Text(L("Full screen")).tag(ZoomStyle.full)
+                        Text(L("Zoom in")).tag(ZoomStyle.full)
                     }
                     Toggle(L("Date stamp"), isOn: $camera.dateStamp)
                 } header: {
                     Text(L("Viewfinder"))
                 } footer: {
-                    Text(L("Tap to focus, hold to lock AE/AF, drag up/down to change brightness, pinch to zoom.\n\nDigital zoom — Frame: the preview stays wide and a frame shows what will be captured. Full screen: the preview zooms in."))
+                    Text(L("Tap to focus, hold to lock AE/AF, drag up/down to change brightness, pinch to zoom.\n\nFull screen: the preview fills the screen and the photo is exactly what you see.\n\nDigital zoom — Frame: the preview stays wide and a frame shows what will be captured. Zoom in: the preview zooms in."))
                 }
 
                 Section {

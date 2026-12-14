@@ -26,25 +26,44 @@ struct CameraScreen: View {
     private var cardAspect: CGFloat {
         if camera.captureMode == .video { return 9.0 / 16.0 }
         return camera.zoomStyle == .frame ? 3.0 / 4.0 : CGFloat(camera.ratio.value)
+
     }
 
     var body: some View {
+        GeometryReader { root in
         ZStack {
             Color.black.ignoresSafeArea()
 
-            VStack(spacing: 0) {
-                viewfinder
-                    .aspectRatio(cardAspect, contentMode: .fit)
-                    .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                    .padding(.horizontal, 14)
-                    .padding(.top, 8)
-
-                iconRow
-                    .padding(.vertical, 14)
-
-                bottomRow
-                    .padding(.bottom, 10)
+            if camera.fullLayout {
+                // Edge-to-edge preview; controls float on top. The photo = what fills the screen.
+                viewfinder(topInset: root.safeAreaInsets.top + 4, bottomInset: 210)
+                    .ignoresSafeArea()
+                VStack(spacing: 14) {
+                    Spacer()
+                    iconRow
+                    bottomRow
+                }
+                .padding(.bottom, 8)
+                .padding(.top, 40)
+                .background(alignment: .bottom) {
+                    LinearGradient(colors: [.clear, .black.opacity(0.55)], startPoint: .top, endPoint: .bottom)
+                        .frame(height: 260)
+                        .ignoresSafeArea()
+                        .allowsHitTesting(false)
+                }
+            } else {
+                // Compact: card + icons + shutter row grouped together.
+                VStack(spacing: 18) {
+                    Spacer(minLength: 0)
+                    viewfinder(topInset: 12, bottomInset: 14)
+                        .aspectRatio(cardAspect, contentMode: .fit)
+                        .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
+                        .padding(.horizontal, 14)
+                    iconRow
+                    bottomRow
+                    Spacer(minLength: 0)
+                }
+                .padding(.bottom, 6)
             }
 
             if let toast = camera.toast {
@@ -53,6 +72,9 @@ struct CameraScreen: View {
                         DispatchQueue.main.asyncAfter(deadline: .now() + 2.2) { camera.toast = nil }
                     }
             }
+        }
+        .onAppear { updateScreenAspect(root) }
+        .onChange(of: root.size) { _, _ in updateScreenAspect(root) }
         }
         .onAppear {
             camera.start()
@@ -76,9 +98,9 @@ struct CameraScreen: View {
         }
         .sheet(isPresented: $showLooks) {
             LookDrawer(camera: camera)
-                .presentationDetents([.height(300)])
+                .presentationDetents([.height(236)])
                 .presentationDragIndicator(.visible)
-                .presentationBackgroundInteraction(.enabled(upThrough: .height(300)))
+                .presentationBackgroundInteraction(.enabled(upThrough: .height(236)))
                 .presentationBackground(.ultraThinMaterial)
                 .preferredColorScheme(.dark)
         }
@@ -95,8 +117,14 @@ struct CameraScreen: View {
         }
     }
 
-    // MARK: Viewfinder card
-    private var viewfinder: some View {
+    private func updateScreenAspect(_ g: GeometryProxy) {
+        let w = g.size.width + g.safeAreaInsets.leading + g.safeAreaInsets.trailing
+        let h = g.size.height + g.safeAreaInsets.top + g.safeAreaInsets.bottom
+        if w > 0, h > 0 { camera.screenAspect = Double(w / h) }
+    }
+
+    // MARK: Viewfinder
+    private func viewfinder(topInset: CGFloat, bottomInset: CGFloat) -> some View {
         GeometryReader { geo in
             let size = geo.size
             let frame = frameRect(in: size)
@@ -174,19 +202,19 @@ struct CameraScreen: View {
                         .allowsHitTesting(false)
                 }
 
-                topBar
-                bottomPills
+                topBar.padding(.top, topInset - 12)
+                bottomPills.padding(.bottom, bottomInset - 14)
 
                 Color.black.opacity(flash ? 0.85 : 0).allowsHitTesting(false)
             }
         }
     }
 
-    /// The crop frame (ratio + digital zoom) inside the card, in Frame zoom style.
+    /// The crop frame (ratio / full-screen shape + digital zoom), in Frame zoom style.
     private func frameRect(in size: CGSize) -> CGRect? {
         guard camera.captureMode == .photo, camera.zoomStyle == .frame else { return nil }
-        if camera.cropFactor < 1.01 && camera.ratio == .r3x4 { return nil }
-        let r = CGFloat(camera.ratio.value)
+        if camera.cropFactor < 1.01 && (camera.fullLayout || camera.ratio == .r3x4) { return nil }
+        let r = camera.fullLayout ? size.width / max(size.height, 1) : CGFloat(camera.ratio.value)
         var w = size.width, h = size.width / r
         if h > size.height { h = size.height; w = h * r }
         w /= camera.cropFactor
@@ -225,32 +253,50 @@ struct CameraScreen: View {
 
     private var moreMenu: some View {
         Menu {
-            Toggle(isOn: $showGrid) { Label(L("Grid"), systemImage: "grid") }
-            Toggle(isOn: $showLevel) { Label(L("Level"), systemImage: "level") }
-            if camera.captureMode == .photo {
-                Picker(selection: $camera.ratio) {
-                    ForEach(AspectRatio.allCases) { Text($0.rawValue).tag($0) }
-                } label: { Label(L("Ratio"), systemImage: "aspectratio") }
-                Picker(selection: $camera.zoomStyle) {
-                    Text(L("Frame")).tag(ZoomStyle.frame)
-                    Text(L("Full screen")).tag(ZoomStyle.full)
-                } label: { Label(L("Digital zoom"), systemImage: "viewfinder") }
-                if camera.proRAWSupported && camera.position == .back {
-                    Toggle(isOn: $camera.proRAW) { Label("ProRAW", systemImage: "r.square") }
-                }
-                Picker(selection: $camera.saveMode) {
-                    ForEach(SaveMode.allCases) { Text(L($0.title)).tag($0) }
-                } label: { Label(L("Save mode"), systemImage: "square.and.arrow.down") }
-                Toggle(isOn: $camera.dateStamp) { Label(L("Date stamp"), systemImage: "calendar") }
+            Section(L("Viewfinder")) {
+                check(L("Card"), !camera.fullLayout) { camera.fullLayout = false }
+                check(L("Full screen"), camera.fullLayout) { camera.fullLayout = true }
+                check(L("Grid"), showGrid) { showGrid.toggle() }
+                check(L("Level"), showLevel) { showLevel.toggle() }
             }
-            Divider()
+            if camera.captureMode == .photo {
+                Section(L("Digital zoom")) {
+                    check(L("Frame"), camera.zoomStyle == .frame) { camera.zoomStyle = .frame }
+                    check(L("Zoom in"), camera.zoomStyle == .full) { camera.zoomStyle = .full }
+                }
+                if !camera.fullLayout {
+                    Menu {
+                        ForEach(AspectRatio.allCases) { r in
+                            check(r.rawValue, camera.ratio == r) { camera.ratio = r }
+                        }
+                    } label: { Label(L("Ratio") + "  " + camera.ratio.rawValue, systemImage: "aspectratio") }
+                }
+                Section(L("Photo")) {
+                    if camera.proRAWSupported && camera.position == .back {
+                        check("ProRAW", camera.proRAW) { camera.proRAW.toggle() }
+                    }
+                    check(L("Editable"), camera.saveMode == .editable) {
+                        camera.saveMode = camera.saveMode == .editable ? .bake : .editable
+                    }
+                    check(L("Date stamp"), camera.dateStamp) { camera.dateStamp.toggle() }
+                }
+            }
             Button { showSettings = true } label: { Label(L("Settings"), systemImage: "gearshape") }
         } label: {
             Image(systemName: "ellipsis")
                 .font(.system(size: 17, weight: .bold))
                 .foregroundStyle(.white)
-                .frame(width: 34, height: 28)
+                .frame(width: 40, height: 32)
+                .contentShape(Rectangle())
                 .shadow(radius: 3)
+        }
+    }
+
+    /// Menu row with a checkmark when on.
+    @ViewBuilder
+    private func check(_ title: String, _ on: Bool, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            if on { Label(title, systemImage: "checkmark") } else { Text(title) }
         }
     }
 
@@ -455,7 +501,6 @@ struct CameraScreen: View {
                         .frame(maxWidth: 70)
                 }
             }
-            .offset(y: 8)
         }
         .padding(.horizontal, 30)
     }
@@ -493,7 +538,7 @@ struct LookDrawer: View {
             }
             Spacer(minLength: 0)
         }
-        .padding(.top, 22)
+        .padding(.top, 20)
         .foregroundStyle(.white)
     }
 }

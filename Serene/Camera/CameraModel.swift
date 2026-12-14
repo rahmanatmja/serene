@@ -127,6 +127,17 @@ final class CameraModel: NSObject, ObservableObject {
         }
     }
 
+    /// Viewfinder layout: rounded card (default) or edge-to-edge full screen.
+    /// In full screen the photo is exactly what fills the screen.
+    @Published var fullLayout: Bool = UserDefaults.standard.bool(forKey: "fullLayout") {
+        didSet { CameraModel.defaults.set(fullLayout, forKey: "fullLayout") }
+    }
+    /// Width / height of the screen, set by the view (used for full-screen photos).
+    var screenAspect: Double = 9.0 / 19.5
+
+    /// Photo shape (width / height) for the current layout.
+    var photoAspect: Double { fullLayout ? screenAspect : ratio.value }
+
     /// Focal length (35mm equivalent) for the current zoom, e.g. 24, 35, 77.
     var focalLength: Int {
         position == .front ? 23 : Int((24 * zoomDisplay).rounded())
@@ -716,7 +727,7 @@ final class CameraModel: NSObject, ObservableObject {
         isCapturing = true
         let recipe = FilmRecipe(lookID: look.id, settings: settings,
                                 stamp: dateStamp ? DateStamp.text() : nil,
-                                aspect: ratio == .r3x4 ? nil : ratio.value,
+                                aspect: fullLayout ? screenAspect : (ratio == .r3x4 ? nil : ratio.value),
                                 zoom: cropFactor > 1.01 ? Double(cropFactor) : nil)
         let mode = saveMode
         let wantRAW = proRAW && position == .back

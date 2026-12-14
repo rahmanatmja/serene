@@ -88,4 +88,7 @@
 "Vignette" = "Vignette";
 "Digital zoom" = "Zoom digital";
 "Ratio" = "Rasio";
-"Tap to focus, hold to lock AE/AF, drag up/down to change brightness, pinch to zoom.\n\nDigital zoom — Frame: the preview stays wide and a frame shows what will be captured. Full screen: the preview zooms in." = "Tap untuk fokus, tahan untuk kunci AE/AF, geser atas/bawah untuk mengatur terang, cubit untuk zoom.\n\nZoom digital — Bingkai: preview tetap lebar dan bingkai menunjukkan area yang terfoto. Layar penuh: preview ikut membesar.";
+"Card" = "Kartu";
+"Zoom in" = "Perbesar";
+"Photo" = "Foto";
+"Tap to focus, hold to lock AE/AF, drag up/down to change brightness, pinch to zoom.\n\nFull screen: the preview fills the screen and the photo is exactly what you see.\n\nDigital zoom — Frame: the preview stays wide and a frame shows what will be captured. Zoom in: the preview zooms in." = "Tap untuk fokus, tahan untuk kunci AE/AF, geser atas/bawah untuk mengatur terang, cubit untuk zoom.\n\nLayar penuh: preview memenuhi layar dan foto sama persis dengan yang terlihat.\n\nZoom digital — Bingkai: preview tetap lebar dan bingkai menunjukkan area yang terfoto. Perbesar: preview ikut membesar.";
