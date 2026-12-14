@@ -44,6 +44,16 @@ jobs:
           cp -R build/Build/Products/Release-iphoneos/Serene.app Payload/
           zip -qry Serene.ipa Payload
 
+      - name: Publish to dist branch (direct .ipa link, no redirect)
+        run: |
+          mkdir dist && cp Serene.ipa dist/ && cd dist
+          git init -q -b dist
+          git config user.name "github-actions"
+          git config user.email "actions@github.com"
+          git add Serene.ipa
+          git commit -qm "Serene build ${{ github.run_number }}"
+          git push -f -q "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" dist
+
       - uses: actions/upload-artifact@v4
         with:
           name: Serene-ipa
