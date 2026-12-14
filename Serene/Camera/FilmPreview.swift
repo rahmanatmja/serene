@@ -1,0 +1,71 @@
+import SwiftUI
+import MetalKit
+import CoreImage
+
+/// Live viewfinder: draws the newest camera frame through the film pipeline with Metal.
+struct FilmPreview: UIViewRepresentable {
+    let camera: CameraModel
+
+    func makeCoordinator() -> Coordinator { Coordinator(camera: camera) }
+
+    func makeUIView(context: Context) -> MTKView {
+        let device = MTLCreateSystemDefaultDevice()
+        let view = MTKView(frame: .zero, device: device)
+        view.framebufferOnly = false
+        view.colorPixelFormat = .bgra8Unorm
+        view.preferredFramesPerSecond = 30
+        view.clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
+        view.isOpaque = true
+        view.delegate = context.coordinator
+        if let device { context.coordinator.setup(device: device) }
+        return view
+    }
+
+    func updateUIView(_ uiView: MTKView, context: Context) {}
+
+    final class Coordinator: NSObject, MTKViewDelegate {
+        let camera: CameraModel
+        private var ciContext: CIContext?
+        private var queue: MTLCommandQueue?
+        private var frameNumber = 0
+        private let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
+
+        init(camera: CameraModel) { self.camera = camera }
+
+        func setup(device: MTLDevice) {
+            ciContext = CIContext(mtlDevice: device, options: [.cacheIntermediates: false])
+            queue = device.makeCommandQueue()
+        }
+
+        func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
+
+        func draw(in view: MTKView) {
+            guard let ciContext, let queue,
+                  let frame = camera.latestFrame,
+                  let drawable = view.currentDrawable,
+                  let buffer = queue.makeCommandBuffer() else { return }
+
+            let target = view.drawableSize
+            guard target.width > 0, target.height > 0 else { return }
+
+            // Aspect-fill: scale first, so the filters run at screen resolution.
+            let e = frame.extent
+            let s = max(target.width / e.width, target.height / e.height)
+            var img = frame.transformed(by: CGAffineTransform(scaleX: s, y: s))
+            img = img.transformed(by: CGAffineTransform(
+                translationX: (target.width - img.extent.width) / 2 - img.extent.minX,
+                y: (target.height - img.extent.height) / 2 - img.extent.minY))
+            img = img.cropped(to: CGRect(origin: .zero, size: target))
+
+            frameNumber &+= 1
+            let (look, settings) = camera.renderState
+            img = FilmPipeline.apply(img, look: look, settings: settings,
+                                     grainSeed: CGFloat(frameNumber % 97) * 53)
+
+            ciContext.render(img, to: drawable.texture, commandBuffer: buffer,
+                             bounds: CGRect(origin: .zero, size: target), colorSpace: colorSpace)
+            buffer.present(drawable)
+            buffer.commit()
+        }
+    }
+}
