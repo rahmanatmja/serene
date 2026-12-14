@@ -29,7 +29,7 @@ enum FilmPipeline {
         }
 
         // 2. Film look LUT, blended by intensity
-        if let name = look.lutName, s.intensity > 0.001, let lut = LUTStore.shared.lut(named: name) {
+        if look.hasLUT, s.intensity > 0.001, let lut = LUTStore.shared.lut(for: look) {
             let f = CIFilter.colorCubeWithColorSpace()
             f.inputImage = img
             f.cubeDimension = Float(lut.size)

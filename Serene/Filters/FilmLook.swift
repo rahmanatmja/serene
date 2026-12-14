@@ -1,7 +1,7 @@
 import Foundation
 
 /// Adjustable parameters layered on top of a look's LUT.
-/// Codable so it can later be stored as a re-editable "recipe" (v0.2).
+/// Codable so it can be stored as a re-editable "recipe".
 struct FilmSettings: Codable, Equatable {
     var intensity: Double = 1.0     // 0...1   LUT strength
     var exposure: Double = 0        // -2...2  EV
@@ -15,7 +15,7 @@ struct FilmSettings: Codable, Equatable {
     var lightLeak: Double = 0       // 0...1
 }
 
-/// The full description of an edit. Stored with the photo in v0.2 (editable mode).
+/// The full description of an edit, stored with editable photos.
 struct FilmRecipe: Codable, Equatable {
     var version = 1
     var lookID: String
@@ -23,15 +23,39 @@ struct FilmRecipe: Codable, Equatable {
 }
 
 struct FilmLook: Identifiable, Equatable, Hashable {
+    enum Kind { case builtIn, pack, imported }
+
     let id: String
     let name: String
+    let kind: Kind
+    /// LUT bundled with the app (file name without extension, in LUTs/).
     let lutName: String?
+    /// LUT imported by the user (in Documents/LUTs/).
+    let lutFile: URL?
     let defaults: FilmSettings
+
+    init(id: String, name: String, kind: Kind = .builtIn, lutName: String?, lutFile: URL? = nil,
+         defaults: FilmSettings) {
+        self.id = id
+        self.name = name
+        self.kind = kind
+        self.lutName = lutName
+        self.lutFile = lutFile
+        self.defaults = defaults
+    }
+
+    var hasLUT: Bool { lutName != nil || lutFile != nil }
 
     static func == (a: FilmLook, b: FilmLook) -> Bool { a.id == b.id }
     func hash(into h: inout Hasher) { h.combine(id) }
 
-    static let all: [FilmLook] = [
+    static func pack(_ file: String, _ name: String) -> FilmLook {
+        FilmLook(id: file, name: name, kind: .pack, lutName: file,
+                 defaults: FilmSettings(grain: 0.2, vignette: 0.15))
+    }
+
+    /// Serene's own film looks.
+    static let builtIn: [FilmLook] = [
         FilmLook(id: "natural", name: "Natural", lutName: nil,
                  defaults: FilmSettings(grain: 0, vignette: 0)),
         FilmLook(id: "classic_chrome", name: "Chrome", lutName: "classic_chrome",
@@ -56,5 +80,36 @@ struct FilmLook: Identifiable, Equatable, Hashable {
                  defaults: FilmSettings(grain: 0.45, vignette: 0.35)),
     ]
 
-    static func find(_ id: String) -> FilmLook { all.first { $0.id == id } ?? all[0] }
+    /// Curated pack from Rahman's own LUT folders (rough ones pre-smoothed).
+    static let pack: [FilmLook] = [
+        .pack("pack_arabica", "Arabica"),
+        .pack("pack_cobi", "Cobi"),
+        .pack("pack_folger", "Folger"),
+        .pack("pack_mckinnon", "McKinnon"),
+        .pack("pack_korben", "Korben"),
+        .pack("pack_trent", "Trent"),
+        .pack("pack_sprocket", "Sprocket"),
+        .pack("pack_faded", "Faded"),
+        .pack("pack_fusion", "Fusion"),
+        .pack("pack_pasadena", "Pasadena"),
+        .pack("pack_vireo", "Vireo"),
+        .pack("pack_clayton_bw", "Clayton BW"),
+        .pack("pack_huji", "Huji"),
+        .pack("pack_8mm", "8mm"),
+        .pack("pack_dark_green", "Dark Green"),
+        .pack("pack_film1", "Film1"),
+        .pack("pack_blvck", "Blvck"),
+        .pack("pack_moody", "Moody"),
+        .pack("pack_rusty", "Rusty"),
+        .pack("pack_k_pastel", "K-Pastel"),
+        .pack("pack_latte", "Latte"),
+        .pack("pack_stellar", "Stellar"),
+        .pack("pack_warm", "Warm"),
+        .pack("pack_oldish", "Oldish"),
+    ]
+
+    static var natural: FilmLook { builtIn[0] }
+    static var defaultLook: FilmLook { builtIn[1] }
+
+    static func find(_ id: String) -> FilmLook { LookLibrary.shared.find(id) }
 }

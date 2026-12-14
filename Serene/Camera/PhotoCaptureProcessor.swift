@@ -20,15 +20,20 @@ enum CaptureError: LocalizedError {
     }
 }
 
-/// Receives one photo, applies the film look at full resolution and saves it.
-/// Bake: only the filtered HEIC is stored.
-/// Editable: the untouched original is stored with the recipe, plus a rendered preview.
+/// Receives one capture (processed HEIC, plus an Apple ProRAW DNG when RAW is on),
+/// applies the film look at full resolution and saves it.
+/// Bake: only the filtered HEIC is stored (developed from the RAW when there is one).
+/// Editable: the untouched original (HEIC or DNG) is stored with the recipe + a rendered JPEG.
 final class PhotoCaptureProcessor: NSObject, AVCapturePhotoCaptureDelegate {
     private let recipe: FilmRecipe
     private let mode: SaveMode
     private let context: CIContext
     private let queue: DispatchQueue
     private let completion: (Result<UIImage, Error>) -> Void
+
+    private var processedData: Data?
+    private var rawData: Data?
+    private var captureError: Error?
 
     init(recipe: FilmRecipe, mode: SaveMode, context: CIContext, queue: DispatchQueue,
          completion: @escaping (Result<UIImage, Error>) -> Void) {
@@ -40,22 +45,45 @@ final class PhotoCaptureProcessor: NSObject, AVCapturePhotoCaptureDelegate {
     }
 
     func photoOutput(_ output: AVCapturePhotoOutput, didFinishProcessingPhoto photo: AVCapturePhoto, error: Error?) {
-        if let error { completion(.failure(error)); return }
-        guard let data = photo.fileDataRepresentation() else { completion(.failure(CaptureError.noData)); return }
-        queue.async { self.process(data) }
+        if let error { captureError = error; return }
+        if photo.isRawPhoto {
+            rawData = photo.fileDataRepresentation()
+        } else {
+            processedData = photo.fileDataRepresentation()
+        }
     }
 
-    private func process(_ data: Data) {
-        guard var image = CIImage(data: data, options: [.applyOrientationProperty: true]) else {
-            completion(.failure(CaptureError.renderFailed)); return
+    func photoOutput(_ output: AVCapturePhotoOutput, didFinishCaptureFor resolvedSettings: AVCaptureResolvedPhotoSettings,
+                     error: Error?) {
+        if let e = error ?? captureError, processedData == nil && rawData == nil {
+            completion(.failure(e)); return
         }
-        image = image.transformed(by: CGAffineTransform(translationX: -image.extent.minX, y: -image.extent.minY))
+        guard processedData != nil || rawData != nil else { completion(.failure(CaptureError.noData)); return }
+        queue.async { self.process() }
+    }
+
+    private func process() {
+        // Reference image: the processed photo, oriented upright.
+        var processed: CIImage?
+        if let d = processedData { processed = CIImage(data: d, options: [.applyOrientationProperty: true]) }
+
+        // Develop from RAW when we have it (more highlight/shadow detail for the look).
+        var image: CIImage?
+        if let raw = rawData, let f = CIRAWFilter(imageData: raw, identifierHint: nil), var out = f.outputImage {
+            if let p = processed, (p.extent.width > p.extent.height) != (out.extent.width > out.extent.height) {
+                out = out.oriented(.right)
+            }
+            image = out
+        }
+        if image == nil { image = processed }
+        guard var base = image else { completion(.failure(CaptureError.renderFailed)); return }
+        base = base.transformed(by: CGAffineTransform(translationX: -base.extent.minX, y: -base.extent.minY))
 
         let look = FilmLook.find(recipe.lookID)
-        let filtered = FilmPipeline.apply(image, look: look, settings: recipe.settings,
+        let filtered = FilmPipeline.apply(base, look: look, settings: recipe.settings,
                                           grainSeed: CGFloat.random(in: 0...500))
 
-        var props = image.properties
+        var props = processed?.properties ?? base.properties
         props[kCGImagePropertyOrientation as String] = 1
         if var tiff = props[kCGImagePropertyTIFFDictionary as String] as? [String: Any] {
             tiff[kCGImagePropertyTIFFOrientation as String] = 1
@@ -83,7 +111,15 @@ final class PhotoCaptureProcessor: NSObject, AVCapturePhotoCaptureDelegate {
             guard let jpeg = context.jpegRepresentation(of: final, colorSpace: colorSpace, options: quality) else {
                 completion(.failure(CaptureError.renderFailed)); return
             }
-            PhotoLibrary.shared.saveEditable(original: data, rendered: jpeg, recipe: recipe, completion: finish)
+            if let raw = rawData {
+                PhotoLibrary.shared.saveEditable(original: raw, originalUTI: "com.adobe.raw-image",
+                                                 rendered: jpeg, recipe: recipe, completion: finish)
+            } else if let heic = processedData {
+                PhotoLibrary.shared.saveEditable(original: heic, originalUTI: "public.heic",
+                                                 rendered: jpeg, recipe: recipe, completion: finish)
+            } else {
+                completion(.failure(CaptureError.noData))
+            }
         }
     }
 

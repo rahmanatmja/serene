@@ -6,8 +6,8 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "0.3.0"
-    CURRENT_PROJECT_VERSION: "3"
+    MARKETING_VERSION: "0.4.0"
+    CURRENT_PROJECT_VERSION: "4"
 targets:
   Serene:
     type: application
@@ -27,6 +27,7 @@ targets:
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_CFBundleDisplayName: Serene
         INFOPLIST_KEY_NSCameraUsageDescription: Serene butuh kamera untuk mengambil foto.
+        INFOPLIST_KEY_NSMicrophoneUsageDescription: Serene merekam suara saat mode video.
         INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription: Serene menyimpan hasil foto ke galeri.
         INFOPLIST_KEY_NSPhotoLibraryUsageDescription: Serene membuka foto di galeri untuk diedit ulang.
         INFOPLIST_KEY_UILaunchScreen_Generation: YES

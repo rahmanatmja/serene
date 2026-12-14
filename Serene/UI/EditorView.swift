@@ -3,8 +3,8 @@ import Photos
 import CoreImage
 
 final class EditorModel: ObservableObject {
-    @Published var look: FilmLook = FilmLook.all[0] { didSet { schedule() } }
-    @Published var settings = FilmLook.all[0].defaults { didSet { schedule() } }
+    @Published var look: FilmLook = FilmLook.natural { didSet { schedule() } }
+    @Published var settings = FilmLook.natural.defaults { didSet { schedule() } }
     @Published var preview: UIImage?
     @Published var loading = true
     @Published var saving = false
@@ -42,8 +42,8 @@ final class EditorModel: ObservableObject {
                         self.look = FilmLook.find(recipe.lookID)
                         self.settings = recipe.settings
                     } else {
-                        self.look = FilmLook.all[0]
-                        self.settings = FilmLook.all[0].defaults
+                        self.look = FilmLook.natural
+                        self.settings = FilmLook.natural.defaults
                     }
                     self.loading = false
                     self.schedule()

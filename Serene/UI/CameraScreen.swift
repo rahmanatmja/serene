@@ -17,7 +17,8 @@ struct CameraScreen: View {
             VStack(spacing: 0) {
                 header
                 viewfinder
-                Spacer(minLength: 8)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .padding(.bottom, 6)
                 if showAdjust {
                     AdjustPanel(settings: $camera.settings, onReset: camera.resetSettings)
                         .transition(.move(edge: .bottom).combined(with: .opacity))
@@ -40,6 +41,7 @@ struct CameraScreen: View {
         }
         .onAppear { camera.start() }
         .onChange(of: scenePhase) { _, phase in
+            if phase != .active && camera.isRecording { camera.stopRecording() }
             if phase == .active && !showGallery { camera.start() } else if phase == .background { camera.stop() }
         }
         .sheet(isPresented: $showSettings) {
@@ -61,15 +63,29 @@ struct CameraScreen: View {
                 .font(.system(size: 20, weight: .semibold, design: .serif))
                 .italic()
             Spacer()
-            Button {
-                withAnimation(.easeOut(duration: 0.15)) { camera.toggleSaveMode() }
+            if camera.isRecording {
+                HStack(spacing: 6) {
+                    Circle().fill(Color.red).frame(width: 8, height: 8)
+                    Text(timeString(camera.recordingSeconds))
+                        .font(.system(size: 15, weight: .semibold).monospacedDigit())
+                }
+                .padding(.horizontal, 10).padding(.vertical, 4)
+                .background(Capsule().fill(Color.red.opacity(0.2)))
+                Spacer()
+            }
+            if camera.captureMode == .photo && camera.proRAWSupported {
+                Button {
+                    withAnimation(.easeOut(duration: 0.15)) { camera.toggleRAW() }
+                } label: {
+                    badge("RAW", on: camera.proRAW)
+                }
+            }
+            if camera.captureMode == .photo {
+                Button {
+                    withAnimation(.easeOut(duration: 0.15)) { camera.toggleSaveMode() }
             } label: {
-                Text(camera.saveMode.badge)
-                    .font(.caption2.weight(.bold)).tracking(1.5)
-                    .padding(.horizontal, 10).padding(.vertical, 6)
-                    .background(Capsule().fill(camera.saveMode == .editable ? Color.yellow.opacity(0.18) : .clear))
-                    .overlay(Capsule().stroke(camera.saveMode == .editable ? Color.yellow : .white.opacity(0.4)))
-                    .foregroundStyle(camera.saveMode == .editable ? Color.yellow : .white.opacity(0.8))
+                    badge(camera.saveMode.badge, on: camera.saveMode == .editable)
+                }
             }
             Button { showSettings = true } label: {
                 Image(systemName: "gearshape")
@@ -80,6 +96,19 @@ struct CameraScreen: View {
         }
         .padding(.horizontal, 20)
         .frame(height: 44)
+    }
+
+    private func badge(_ text: String, on: Bool) -> some View {
+        Text(text)
+            .font(.caption2.weight(.bold)).tracking(1.5)
+            .padding(.horizontal, 10).padding(.vertical, 6)
+            .background(Capsule().fill(on ? Color.yellow.opacity(0.18) : .clear))
+            .overlay(Capsule().stroke(on ? Color.yellow : .white.opacity(0.4)))
+            .foregroundStyle(on ? Color.yellow : .white.opacity(0.8))
+    }
+
+    private func timeString(_ s: Int) -> String {
+        String(format: "%02d:%02d", s / 60, s % 60)
     }
 
     // MARK: Viewfinder
@@ -116,7 +145,7 @@ struct CameraScreen: View {
             }
             .clipShape(RoundedRectangle(cornerRadius: 6))
         }
-        .aspectRatio(3.0 / 4.0, contentMode: .fit)
+        .aspectRatio(camera.captureMode == .video ? 9.0 / 16.0 : 3.0 / 4.0, contentMode: .fit)
         .padding(.horizontal, 4)
     }
 
@@ -155,7 +184,25 @@ struct CameraScreen: View {
     }
 
     // MARK: Bottom controls
+    private var modeSwitch: some View {
+        HStack(spacing: 26) {
+            ForEach([CaptureMode.photo, .video], id: \.self) { m in
+                Button {
+                    withAnimation(.easeOut(duration: 0.2)) { camera.setCaptureMode(m) }
+                } label: {
+                    Text(m == .photo ? "FOTO" : "VIDEO")
+                        .font(.system(size: 13, weight: .bold)).tracking(1.5)
+                        .foregroundStyle(camera.captureMode == m ? Color.yellow : .white.opacity(0.6))
+                }
+                .disabled(camera.isRecording)
+            }
+        }
+        .padding(.top, 6)
+    }
+
     private var controls: some View {
+        VStack(spacing: 0) {
+        modeSwitch
         HStack {
             Group {
                 if let thumb = camera.lastThumbnail {
@@ -167,6 +214,7 @@ struct CameraScreen: View {
             .frame(width: 52, height: 52)
             .clipShape(RoundedRectangle(cornerRadius: 8))
             .onTapGesture {
+                guard !camera.isRecording else { return }
                 camera.stop()
                 showGallery = true
             }
@@ -176,7 +224,14 @@ struct CameraScreen: View {
             Button(action: shoot) {
                 ZStack {
                     Circle().stroke(.white, lineWidth: 4).frame(width: 76, height: 76)
-                    Circle().fill(camera.isCapturing ? Color.gray : .white).frame(width: 62, height: 62)
+                    if camera.captureMode == .video {
+                        RoundedRectangle(cornerRadius: camera.isRecording ? 6 : 31)
+                            .fill(Color.red)
+                            .frame(width: camera.isRecording ? 30 : 62, height: camera.isRecording ? 30 : 62)
+                            .animation(.easeOut(duration: 0.2), value: camera.isRecording)
+                    } else {
+                        Circle().fill(camera.isCapturing ? Color.gray : .white).frame(width: 62, height: 62)
+                    }
                 }
             }
             .disabled(camera.isCapturing)
@@ -194,13 +249,18 @@ struct CameraScreen: View {
             .foregroundStyle(.white)
         }
         .padding(.horizontal, 28)
-        .padding(.top, 10)
-        .padding(.bottom, 18)
+        .padding(.top, 8)
+        .padding(.bottom, 14)
+        }
     }
 
     private func shoot() {
         let generator = UIImpactFeedbackGenerator(style: .medium)
         generator.impactOccurred()
+        if camera.captureMode == .video {
+            if camera.isRecording { camera.stopRecording() } else { camera.startRecording() }
+            return
+        }
         flash = true
         withAnimation(.easeOut(duration: 0.25)) { flash = false }
         camera.capture()

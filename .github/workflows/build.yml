@@ -36,7 +36,13 @@ jobs:
 
       - name: Show errors
         if: failure()
-        run: grep -n "error:" build.log | head -50 || true
+        run: |
+          grep -n "error:" build.log | head -80 || true
+          mkdir -p cilog && grep -n -B2 -A3 "error:" build.log | head -400 > cilog/errors.txt || true
+          tail -200 build.log > cilog/tail.txt || true
+          cd cilog && git init -q -b ci-log && git config user.name ci && git config user.email ci@example.com
+          git add . && git commit -qm "build log ${{ github.run_number }}"
+          git push -f -q "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" ci-log
 
       - name: Package IPA
         run: |

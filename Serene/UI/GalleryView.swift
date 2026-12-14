@@ -1,5 +1,6 @@
 import SwiftUI
 import Photos
+import AVKit
 
 struct AssetItem: Identifiable, Hashable {
     let asset: PHAsset
@@ -51,6 +52,17 @@ struct GalleryView: View {
                                     .aspectRatio(1, contentMode: .fit)
                                     .overlay { AssetImage(asset: item.asset, size: CGSize(width: 360, height: 360), fill: true) }
                                     .clipped()
+                                    .overlay(alignment: .bottomTrailing) {
+                                        if item.asset.mediaType == .video {
+                                            HStack(spacing: 3) {
+                                                Image(systemName: "play.fill").font(.system(size: 9))
+                                                Text(duration(item.asset.duration)).font(.system(size: 10, weight: .semibold))
+                                            }
+                                            .foregroundStyle(.white)
+                                            .padding(4)
+                                            .shadow(radius: 2)
+                                        }
+                                    }
                                     .contentShape(Rectangle())
                                     .onTapGesture { viewing = item }
                             }
@@ -77,6 +89,37 @@ struct GalleryView: View {
         .fullScreenCover(item: $viewing) { item in
             PhotoViewer(items: model.items, start: item) { model.load() }
         }
+    }
+}
+
+private func duration(_ t: TimeInterval) -> String {
+    let s = Int(t.rounded())
+    return String(format: "%d:%02d", s / 60, s % 60)
+}
+
+/// Plays a video asset from the library.
+struct AssetVideo: View {
+    let asset: PHAsset
+    @State private var player: AVPlayer?
+
+    var body: some View {
+        ZStack {
+            if let player {
+                VideoPlayer(player: player)
+            } else {
+                ProgressView()
+            }
+        }
+        .onAppear {
+            let o = PHVideoRequestOptions()
+            o.isNetworkAccessAllowed = true
+            o.version = .current
+            PHImageManager.default().requestPlayerItem(forVideo: asset, options: o) { item, _ in
+                guard let item else { return }
+                DispatchQueue.main.async { player = AVPlayer(playerItem: item) }
+            }
+        }
+        .onDisappear { player?.pause() }
     }
 }
 
@@ -134,9 +177,15 @@ struct PhotoViewer: View {
             Color.black.ignoresSafeArea()
             TabView(selection: $selection) {
                 ForEach(items) { item in
-                    AssetImage(asset: item.asset, size: CGSize(width: 2400, height: 2400),
-                               version: versions[item.id] ?? 0)
-                        .tag(item.id)
+                    Group {
+                        if item.asset.mediaType == .video {
+                            AssetVideo(asset: item.asset)
+                        } else {
+                            AssetImage(asset: item.asset, size: CGSize(width: 2400, height: 2400),
+                                       version: versions[item.id] ?? 0)
+                        }
+                    }
+                    .tag(item.id)
                 }
             }
             .tabViewStyle(.page(indexDisplayMode: .never))
@@ -159,8 +208,10 @@ struct PhotoViewer: View {
                 HStack {
                     Button(action: share) { Image(systemName: "square.and.arrow.up") }
                     Spacer()
-                    Button { editing = current } label: {
-                        Label("Edit", systemImage: "slider.horizontal.3").labelStyle(.titleAndIcon)
+                    if current?.asset.mediaType == .image {
+                        Button { editing = current } label: {
+                            Label("Edit", systemImage: "slider.horizontal.3").labelStyle(.titleAndIcon)
+                        }
                     }
                     Spacer()
                     Button(role: .destructive, action: deleteCurrent) { Image(systemName: "trash") }
@@ -186,6 +237,20 @@ struct PhotoViewer: View {
 
     private func share() {
         guard let asset = current?.asset else { return }
+        if asset.mediaType == .video {
+            let vo = PHVideoRequestOptions()
+            vo.isNetworkAccessAllowed = true
+            vo.version = .current
+            PHImageManager.default().requestAVAsset(forVideo: asset, options: vo) { av, _, _ in
+                guard let urlAsset = av as? AVURLAsset else { return }
+                let url = FileManager.default.temporaryDirectory
+                    .appendingPathComponent("Serene-\(Int(Date().timeIntervalSince1970)).\(urlAsset.url.pathExtension)")
+                try? FileManager.default.removeItem(at: url)
+                try? FileManager.default.copyItem(at: urlAsset.url, to: url)
+                DispatchQueue.main.async { shareURL = url }
+            }
+            return
+        }
         let o = PHImageRequestOptions()
         o.isNetworkAccessAllowed = true
         o.version = .current

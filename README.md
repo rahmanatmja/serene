@@ -10,8 +10,8 @@ Film camera for iPhone with live film looks (Fuji / Kodak / CCD / Cinestill-insp
 
 ## Roadmap
 - v0.2 — Editable mode (original + recipe via PHAdjustmentData), re-edit screen
-- v0.3 — Apple ProRAW capture, import your own `.cube` LUTs
-- v0.4 — Video recording with looks / LUTs
+- v0.3 — ✅ LUT pack (24), import `.cube` from Files (auto-smoothed), Apple ProRAW
+- v0.4 — ✅ Video recording (1080p HEVC + audio) with the live look
 
 ## Build (no Mac needed)
 Every push to `main` runs **GitHub Actions** (macOS runner): XcodeGen → xcodebuild (unsigned) → `Serene.ipa`, published under **Releases** (`build-N`).

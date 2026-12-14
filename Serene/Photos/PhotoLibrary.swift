@@ -107,8 +107,10 @@ final class PhotoLibrary {
 
     /// Editable mode: original + rendered + recipe in a single asset.
     /// Falls back to "save original, then apply edit" if Photos rejects the one-step form.
-    func saveEditable(original: Data, rendered: Data, recipe: FilmRecipe,
+    func saveEditable(original: Data, originalUTI: String? = nil, rendered: Data, recipe: FilmRecipe,
                       completion: @escaping (Result<Void, Error>) -> Void) {
+        let originalOptions = PHAssetResourceCreationOptions()
+        originalOptions.uniformTypeIdentifier = originalUTI
         authorize { ok in
             guard ok else { completion(.failure(LibraryError.notAllowed)); return }
             guard let recipeData = try? JSONEncoder().encode(recipe) else {
@@ -117,7 +119,7 @@ final class PhotoLibrary {
             do {
                 let plist = try self.adjustmentPlist(recipeData)
                 _ = try self.create { req in
-                    req.addResource(with: .photo, data: original, options: nil)
+                    req.addResource(with: .photo, data: original, options: originalOptions)
                     let r = PHAssetResourceCreationOptions()
                     r.uniformTypeIdentifier = "public.jpeg"
                     req.addResource(with: .fullSizePhoto, data: rendered, options: r)
@@ -128,7 +130,7 @@ final class PhotoLibrary {
                 // Two-step fallback.
                 do {
                     guard let id = try self.create({ req in
-                        req.addResource(with: .photo, data: original, options: nil)
+                        req.addResource(with: .photo, data: original, options: originalOptions)
                     }), let asset = PHAsset.fetchAssets(withLocalIdentifiers: [id], options: nil).firstObject else {
                         completion(.failure(LibraryError.failed)); return
                     }
@@ -136,6 +138,23 @@ final class PhotoLibrary {
                 } catch {
                     completion(.failure(error))
                 }
+            }
+        }
+    }
+
+    /// Video: always "baked" (the look is rendered into the frames).
+    func saveVideo(_ url: URL, completion: @escaping (Result<Void, Error>) -> Void) {
+        authorize { ok in
+            guard ok else { completion(.failure(LibraryError.notAllowed)); return }
+            do {
+                _ = try self.create { req in
+                    let o = PHAssetResourceCreationOptions()
+                    o.shouldMoveFile = true
+                    req.addResource(with: .video, fileURL: url, options: o)
+                }
+                completion(.success(()))
+            } catch {
+                completion(.failure(error))
             }
         }
     }
