@@ -132,50 +132,18 @@ enum FilmPipeline {
         return matrix(image, r: (lr, lg, lb), g: (lr, lg, lb), b: (lr, lg, lb), bias: (c, c, c))
     }
 
-    private static func multiply(_ a: CIImage, _ b: CIImage) -> CIImage {
-        let f = CIFilter.multiplyCompositing()
-        f.inputImage = a
-        f.backgroundImage = b
-        return f.outputImage ?? a
-    }
-
-    private static func add(_ a: CIImage, _ b: CIImage) -> CIImage {
-        let f = CIFilter.additionCompositing()
-        f.inputImage = a
-        f.backgroundImage = b
-        return f.outputImage ?? b
-    }
-
-    private static func clamp01(_ image: CIImage) -> CIImage {
-        let f = CIFilter.colorClamp()
-        f.inputImage = image
-        f.minComponents = CIVector(x: 0, y: 0, z: 0, w: 0)
-        f.maxComponents = CIVector(x: 1, y: 1, z: 1, w: 1)
-        return f.outputImage ?? image
-    }
-
-    /// mask = smoothstep-ish((L - 0.8) / 0.2)²; glow = blur(mask) tinted red-orange,
-    /// kept off the highlight itself, then screen-blended.
+    /// Halation via kernels: highlight mask → two blurs → tinted screen glow.
     private static func halation(_ img: CIImage, amount: CGFloat, unit: CGFloat, extent: CGRect) -> CIImage {
-        let m = clamp01(luma(img, scale: 5, bias: -4))
-        let mask = multiply(m, m)
+        guard let maskK = FilmKernels.highlightMask, let halK = FilmKernels.halation,
+              let mask = maskK.apply(extent: extent, arguments: [img]) else { return img }
         let small = mask.clampedToExtent().applyingGaussianBlur(sigma: Double(6 * unit)).cropped(to: extent)
         let large = mask.clampedToExtent().applyingGaussianBlur(sigma: Double(22 * unit)).cropped(to: extent)
-        let k = amount * 0.9
-        let glowSmall = matrix(small, r: (0.6 * k, 0, 0), g: (0, 0.6 * 0.32 * k, 0), b: (0, 0, 0.6 * 0.10 * k), bias: (0, 0, 0))
-        let glowLarge = matrix(large, r: (0.4 * k, 0, 0), g: (0, 0.4 * 0.32 * k, 0), b: (0, 0, 0.4 * 0.10 * k), bias: (0, 0, 0))
-        let inverse = matrix(mask, r: (-1, 0, 0), g: (0, -1, 0), b: (0, 0, -1), bias: (1, 1, 1))
-        let glow = clamp01(multiply(add(glowSmall, glowLarge), inverse))
-        let screen = CIFilter.screenBlendMode()
-        screen.inputImage = glow
-        screen.backgroundImage = img
-        return screen.outputImage?.cropped(to: extent) ?? img
+        return halK.apply(extent: extent, arguments: [img, mask, small, large, Float(amount * 0.9)]) ?? img
     }
 
-    /// Adds luminance-weighted grain: delta = z · amount · w(L), w = 0.15 + 0.85·4L(1−L).
-    /// Additive (not soft light) so overall brightness never shifts.
+    /// Grain via kernel from tiled film-grain textures (luminance-weighted, additive).
     private static func grain(_ img: CIImage, settings s: FilmSettings, unit: CGFloat, seed: CGFloat, extent: CGRect) -> CIImage {
-        guard let tex = GrainTextures.texture(s.grainType) else { return img }
+        guard let kernel = FilmKernels.grain, let tex = GrainTextures.texture(s.grainType) else { return img }
         let scale = max(0.35, unit * CGFloat(s.grainSize))
         let tile = CIFilter.affineTile()
         tile.inputImage = tex
@@ -186,28 +154,28 @@ enum FilmPipeline {
         let oy = (seed * 61).truncatingRemainder(dividingBy: period)
         let placed = tiled.transformed(by: CGAffineTransform(translationX: extent.minX - ox, y: extent.minY - oy))
             .cropped(to: extent)
-
-        // Texture stores grain as 0.5 ± 0.157 (1 std). Mix mono (G) with colour (RGB) grain,
-        // normalise to unit std and scale by amount.
-        let c = CGFloat(min(max(s.grainColor, 0), 1))
-        let k = CGFloat(s.grain) * 0.085 / 0.157
-        let delta = matrix(placed,
-                           r: (c * k, (1 - c) * k, 0),
-                           g: (0, k, 0),
-                           b: (0, (1 - c) * k, c * k),
-                           bias: (-0.5 * k, -0.5 * k, -0.5 * k))
-        // w(L) = 0.15 + 3.4 L − 3.4 L²
-        let L = luma(img)
-        let poly = CIFilter.colorPolynomial()
-        poly.inputImage = L
-        let coeffs = CIVector(x: 0.15, y: 3.4, z: -3.4, w: 0)
-        poly.redCoefficients = coeffs
-        poly.greenCoefficients = coeffs
-        poly.blueCoefficients = coeffs
-        poly.alphaCoefficients = CIVector(x: 1, y: 0, z: 0, w: 0)
-        guard let w = poly.outputImage else { return img }
-        return add(multiply(delta, w), img).cropped(to: extent)
+        // Texture std is 0.157 around 0.5 → amount 1 gives ±0.085 per std in midtones.
+        let amount = Float(s.grain * 0.085 / 0.157)
+        let colorMix = Float(min(max(s.grainColor, 0), 1))
+        return kernel.apply(extent: extent, arguments: [img, placed, amount, colorMix]) ?? img
     }
+}
+
+/// Serene's Core Image Metal kernels (FilmKernels.ci.metal).
+enum FilmKernels {
+    private static let library: Data? = {
+        guard let url = Bundle.main.url(forResource: "default", withExtension: "metallib") else { return nil }
+        return try? Data(contentsOf: url)
+    }()
+
+    private static func load(_ name: String) -> CIColorKernel? {
+        guard let lib = library else { return nil }
+        return try? CIColorKernel(functionName: name, fromMetalLibraryData: lib)
+    }
+
+    static let grain = load("serene_grain")
+    static let halation = load("serene_halation")
+    static let highlightMask = load("serene_highlight_mask")
 }
 
 /// Bundled film-grain textures (tileable, see tools/make_grain.py).
