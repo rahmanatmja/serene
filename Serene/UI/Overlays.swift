@@ -52,28 +52,32 @@ struct FrameOverlay: View {
     }
 }
 
-/// Horizon level: a line that tilts with the phone and turns yellow when level.
+/// Horizon level: the two side marks stay fixed as the reference; only the centre
+/// line tilts with the phone, and everything turns yellow when level.
 struct LevelOverlay: View {
     @ObservedObject var level: LevelMonitor
 
     var body: some View {
         let isLevel = abs(level.roll) < 1.0
+        let color: Color = isLevel ? .yellow : .white.opacity(0.85)
         GeometryReader { g in
-            ZStack {
-                if !level.isFlat {
+            if !level.isFlat {
+                ZStack {
                     HStack(spacing: 0) {
-                        Rectangle().frame(width: g.size.width * 0.12, height: 1.5)
-                        Spacer().frame(width: g.size.width * 0.06)
-                        Rectangle().frame(width: g.size.width * 0.24, height: isLevel ? 2 : 1.2)
-                        Spacer().frame(width: g.size.width * 0.06)
-                        Rectangle().frame(width: g.size.width * 0.12, height: 1.5)
+                        Rectangle().fill(color).frame(width: g.size.width * 0.10, height: 1.5)
+                        Spacer()
+                        Rectangle().fill(color).frame(width: g.size.width * 0.10, height: 1.5)
                     }
-                    .foregroundStyle(isLevel ? Color.yellow : .white.opacity(0.85))
-                    .rotationEffect(.degrees(isLevel ? 0 : -level.roll))
-                    .animation(.easeOut(duration: 0.1), value: level.roll)
+                    .frame(width: g.size.width * 0.62)
+
+                    Rectangle()
+                        .fill(color)
+                        .frame(width: g.size.width * 0.30, height: isLevel ? 2 : 1.5)
+                        .rotationEffect(.degrees(isLevel ? 0 : -level.roll))
+                        .animation(.easeOut(duration: 0.1), value: level.roll)
                 }
+                .frame(width: g.size.width, height: g.size.height)
             }
-            .frame(width: g.size.width, height: g.size.height)
         }
         .allowsHitTesting(false)
     }
