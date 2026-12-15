@@ -22,6 +22,8 @@ targets:
         type: folder
       - path: Serene/Resources/Grain
         type: folder
+      - path: Serene/Resources/Effects
+        type: folder
       - path: Serene/Resources/Localization
       - path: Serene/Resources/Assets.xcassets
     settings:

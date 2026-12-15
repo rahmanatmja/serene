@@ -60,7 +60,8 @@ struct FilmPreview: UIViewRepresentable {
             frameNumber &+= 1
             let (look, settings) = camera.renderState
             img = FilmPipeline.apply(img, look: look, settings: settings,
-                                     grainSeed: CGFloat(frameNumber % 97) * 53)
+                                     grainSeed: CGFloat(frameNumber % 97) * 53,
+                                     effectSeed: camera.effectSeed)
 
             ciContext.render(img, to: drawable.texture, commandBuffer: buffer,
                              bounds: CGRect(origin: .zero, size: target), colorSpace: colorSpace)

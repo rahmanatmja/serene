@@ -1,38 +1,68 @@
 #include <CoreImage/CoreImage.h>
 
 // Core Image colour kernels for Serene's film effects.
-// Written as kernels (not built-in compositing filters) so the maths is exact and
-// alpha always stays 1 — built-in "addition" compositing also adds alpha, which
-// darkens and corrupts the image.
+// Kernels (not built-in compositing filters) keep the maths exact and alpha at 1 —
+// built-in "addition" compositing also adds alpha, which darkens and corrupts the image.
 
 extern "C" {
 namespace coreimage {
 
-    /// Film grain: img + (grain − 0.5)·amount·w(L), w = 0.15 + 3.4·L·(1−L).
-    /// `tex` holds three independent grain fields (R, G, B); G is used for mono grain.
-    float4 serene_grain(sample_t img, sample_t tex, float amount, float colorMix) {
-        float3 g = mix(float3(tex.g), tex.rgb, colorMix) - 0.5;
-        float L = dot(img.rgb, float3(0.2126, 0.7152, 0.0722));
-        float w = 0.15 + 3.4 * clamp(L, 0.0, 1.0) * (1.0 - clamp(L, 0.0, 1.0));
-        return float4(img.rgb + g * amount * w, img.a);
+    /// One pass for the gamma-space finishing steps: fade, vignette, grain, scratches, dust.
+    /// g = (grain amount, grain colour mix, dust, scratches)
+    /// v = (vignette, fade, centre x, centre y); halfSize = half the image size.
+    float4 serene_finish(sample_t img, sample_t grain, sample_t dust, sample_t scratch,
+                         float4 g, float4 v, float2 halfSize, destination dest) {
+        float3 c = img.rgb;
+
+        // Fade: lifted, very slightly warm blacks.
+        float a = v.y * 0.14;
+        c = c * (1.0 - a) + a * float3(1.0, 1.0, 0.92);
+
+        // Vignette: smooth darkening towards the corners.
+        float2 d = (dest.coord() - float2(v.z, v.w)) / halfSize;
+        float r = length(d) * 0.7071;
+        float fall = pow(clamp((r - 0.25) / 0.85, 0.0, 1.0), 1.6);
+        c *= clamp(1.0 - v.x * fall * 1.2, 0.0, 1.0);
+
+        // Grain: luminance-weighted, additive (brightness never shifts).
+        float3 gr = mix(float3(grain.g), grain.rgb, g.y) - 0.5;
+        float L = clamp(dot(c, float3(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
+        c += gr * g.x * (0.15 + 3.4 * L * (1.0 - L));
+
+        // Scratches: texture centred on 0.5, light and dark lines.
+        c += (scratch.r - 0.5) * g.w * 0.9;
+
+        // Dust: white specks, screened.
+        float ds = clamp(dust.r * g.z, 0.0, 1.0);
+        c = 1.0 - (1.0 - clamp(c, 0.0, 1.0)) * (1.0 - ds);
+
+        return float4(c, img.a);
     }
 
-    /// Halation: red-orange glow from blurred highlight masks, kept off the highlight
-    /// itself, screen-blended over the image.
-    float4 serene_halation(sample_t img, sample_t mask, sample_t small, sample_t large, float amount) {
+    /// Glow (halation / bloom): tinted blurred highlight masks, screen-blended.
+    /// keepOff = 1 keeps the glow off the highlight itself (halation), 0 lets it cover it (bloom).
+    float4 serene_glow(sample_t img, sample_t mask, sample_t small, sample_t large,
+                       float amount, float3 tint, float keepOff) {
         float m = mask.r;
-        float glow = (0.6 * small.r + 0.4 * large.r) * (1.0 - m) * amount;
-        float3 tint = clamp(glow * float3(1.0, 0.32, 0.10), 0.0, 1.0);
+        float glow = (0.6 * small.r + 0.4 * large.r) * (1.0 - keepOff * m) * amount;
+        float3 t = clamp(glow * tint, 0.0, 1.0);
         float3 base = clamp(img.rgb, 0.0, 1.0);
-        return float4(1.0 - (1.0 - base) * (1.0 - tint), img.a);
+        return float4(1.0 - (1.0 - base) * (1.0 - t), img.a);
     }
 
-    /// Highlight mask for halation: ((L − 0.8) / 0.2)², clamped.
-    float4 serene_highlight_mask(sample_t img) {
+    /// Highlight mask: ((L − t) / (1 − t))², clamped.
+    float4 serene_highlight_mask(sample_t img, float threshold) {
         float L = dot(img.rgb, float3(0.2126, 0.7152, 0.0722));
-        float m = clamp((L - 0.8) / 0.2, 0.0, 1.0);
+        float m = clamp((L - threshold) / (1.0 - threshold), 0.0, 1.0);
         m = m * m;
         return float4(m, m, m, 1.0);
+    }
+
+    /// Double exposure: lighten-style blend of two frames (keeps the brightest parts of each).
+    float4 serene_double(sample_t a, sample_t b, float mixAmount) {
+        float3 screen = 1.0 - (1.0 - clamp(a.rgb, 0.0, 1.0)) * (1.0 - clamp(b.rgb, 0.0, 1.0));
+        float3 avg = 0.5 * (a.rgb + b.rgb);
+        return float4(mix(avg, screen, mixAmount), 1.0);
     }
 }
 }

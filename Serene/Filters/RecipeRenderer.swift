@@ -5,12 +5,36 @@ import UIKit
 /// the editor and "paste recipe" in the gallery.
 enum RecipeRenderer {
     static func render(_ base: CIImage, recipe: FilmRecipe, seed: CGFloat) -> CIImage {
-        var img = normalized(base)
+        var img = geometry(normalized(base), recipe: recipe)
         if let z = recipe.zoom, z > 1.001 { img = zoomCrop(img, factor: z) }
         if let a = recipe.aspect { img = crop(img, aspect: a) }
-        var out = FilmPipeline.apply(img, look: FilmLook.find(recipe.lookID), settings: recipe.settings, grainSeed: seed)
+        var out = FilmPipeline.apply(img, look: FilmLook.find(recipe.lookID), settings: recipe.settings,
+                                     grainSeed: seed, effectSeed: recipe.seed ?? 0)
         if let stamp = recipe.stamp, !stamp.isEmpty { out = DateStamp.apply(stamp, to: out) }
         return out
+    }
+
+    /// Editor geometry: quarter turns, then straighten (rotate + crop to fill).
+    static func geometry(_ img: CIImage, recipe: FilmRecipe) -> CIImage {
+        var out = img
+        let turns = ((recipe.quarterTurns ?? 0) % 4 + 4) % 4
+        for _ in 0..<turns { out = normalized(out.oriented(.left)) }
+        if let deg = recipe.straighten, abs(deg) > 0.01 { out = straightened(out, degrees: deg) }
+        return out
+    }
+
+    /// Rotates by `degrees` and crops the largest same-shape rectangle inside (no empty corners).
+    static func straightened(_ img: CIImage, degrees: Double) -> CIImage {
+        let e = img.extent
+        let t = CGFloat(abs(degrees) * .pi / 180)
+        let w = e.width, h = e.height
+        let s = min(w / (w * cos(t) + h * sin(t)), h / (w * sin(t) + h * cos(t)))
+        let rot = img.transformed(by: CGAffineTransform(translationX: -e.midX, y: -e.midY)
+            .concatenating(CGAffineTransform(rotationAngle: CGFloat(-degrees * .pi / 180)))
+            .concatenating(CGAffineTransform(translationX: e.midX, y: e.midY)))
+        let cw = (w * s).rounded(), ch = (h * s).rounded()
+        return normalized(rot.cropped(to: CGRect(x: (e.midX - cw / 2).rounded(), y: (e.midY - ch / 2).rounded(),
+                                                  width: cw, height: ch)))
     }
 
     static func normalized(_ img: CIImage) -> CIImage {

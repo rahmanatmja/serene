@@ -26,7 +26,11 @@ struct AdjustPanel: View {
             Row(id: "grainColor", label: L("Grain colour"), path: \.grainColor, range: 0...1),
             Row(id: "halation", label: L("Halation"), path: \.halation, range: 0...1),
             Row(id: "vignette", label: L("Vignette"), path: \.vignette, range: 0...1),
+            Row(id: "bloom", label: L("Bloom"), path: \.bloom, range: 0...1),
             Row(id: "lightLeak", label: L("Light leak"), path: \.lightLeak, range: 0...1),
+            Row(id: "filmBurn", label: L("Film burn"), path: \.filmBurn, range: 0...1),
+            Row(id: "dust", label: L("Dust"), path: \.dust, range: 0...1),
+            Row(id: "scratches", label: L("Scratches"), path: \.scratches, range: 0...1),
         ]
     }
 

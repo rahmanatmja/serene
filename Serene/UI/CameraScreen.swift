@@ -2,6 +2,11 @@ import SwiftUI
 import AVFoundation
 import PhotosUI
 
+enum ManualControl: String, CaseIterable, Identifiable {
+    case iso = "ISO", shutter = "S", wb = "WB", focus = "MF"
+    var id: String { rawValue }
+}
+
 /// Minimal camera screen: one rounded viewfinder card, one row of thin icons,
 /// and thumbnail · shutter · look. Everything else lives in the ••• menu or the look drawer.
 struct CameraScreen: View {
@@ -18,6 +23,10 @@ struct CameraScreen: View {
     @State private var showSettings = false
     @State private var showGallery = false
     @State private var showLooks = false
+    @State private var showQuick = false
+    @State private var manualControl: ManualControl? = nil
+    @State private var pressStart: Date?
+    @State private var burstWork: DispatchWorkItem?
     @State private var pickerItem: PhotosPickerItem?
     @State private var importing: ImportedPhoto?
     @Environment(\.scenePhase) private var scenePhase
@@ -64,6 +73,22 @@ struct CameraScreen: View {
                     Spacer(minLength: 0)
                 }
                 .padding(.bottom, 6)
+            }
+
+            if showQuick {
+                Color.black.opacity(0.35).ignoresSafeArea()
+                    .onTapGesture { withAnimation(.easeOut(duration: 0.18)) { showQuick = false } }
+                VStack {
+                    QuickPanel(camera: camera, showGrid: $showGrid, showLevel: $showLevel) {
+                        showQuick = false
+                        showSettings = true
+                    }
+                    .padding(.top, root.safeAreaInsets.top + 8)
+                    .padding(.horizontal, 12)
+                    Spacer()
+                }
+                .ignoresSafeArea(edges: .top)
+                .transition(.move(edge: .top).combined(with: .opacity))
             }
 
             if let toast = camera.toast {
@@ -171,6 +196,32 @@ struct CameraScreen: View {
                 }
                 if showLevel { LevelOverlay(level: level) }
 
+                if let ghost = camera.firstExposure {
+                    Image(uiImage: ghost).resizable().scaledToFill()
+                        .frame(width: size.width, height: size.height).clipped()
+                        .opacity(0.4)
+                        .allowsHitTesting(false)
+                }
+
+                if camera.captureMode == .video && camera.cinematic && camera.isLandscape {
+                    // 2.39:1 in landscape = a tall strip in this portrait view.
+                    let w = min(size.width, size.height / 2.39)
+                    HStack(spacing: 0) {
+                        Color.black.opacity(0.75)
+                        Color.clear.frame(width: w)
+                        Color.black.opacity(0.75)
+                    }
+                    .allowsHitTesting(false)
+                }
+
+                if camera.isBursting {
+                    Text("\(camera.burstCount)")
+                        .font(.system(size: 44, weight: .semibold, design: .rounded).monospacedDigit())
+                        .foregroundStyle(.white)
+                        .shadow(radius: 6)
+                        .allowsHitTesting(false)
+                }
+
                 if let p = focusPoint {
                     FocusIndicator(point: p, locked: camera.aeafLocked, bias: camera.exposureBias,
                                    showBias: draggingExposure)
@@ -225,12 +276,11 @@ struct CameraScreen: View {
     private var topBar: some View {
         VStack {
             HStack(alignment: .top) {
-                if camera.aeafLocked {
-                    Text(L("AE/AF LOCK"))
-                        .font(.system(size: 10, weight: .bold))
-                        .padding(.horizontal, 7).padding(.vertical, 4)
-                        .background(Capsule().fill(Color.yellow))
-                        .foregroundStyle(.black)
+                VStack(alignment: .leading, spacing: 5) {
+                    if camera.aeafLocked { badge(L("AE/AF LOCK")) }
+                    if camera.doubleExposure { badge(camera.firstExposure == nil ? L("DOUBLE 1/2") : L("DOUBLE 2/2")) }
+                    if camera.highRes && camera.captureMode == .photo { badge("48MP", dim: true) }
+                    if camera.cinematic && camera.captureMode == .video { badge(L("CINEMATIC"), dim: true) }
                 }
                 Spacer()
                 if camera.isRecording {
@@ -244,65 +294,34 @@ struct CameraScreen: View {
                     .foregroundStyle(.white)
                 }
                 Spacer()
-                moreMenu
+                Button {
+                    withAnimation(.easeOut(duration: 0.18)) { showQuick.toggle() }
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 17, weight: .bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 44, height: 36)
+                        .background(Capsule().fill(.black.opacity(0.3)))
+                        .contentShape(Rectangle())
+                }
             }
             .padding(12)
             Spacer()
         }
     }
 
-    private var moreMenu: some View {
-        Menu {
-            Section(L("Viewfinder")) {
-                check(L("Card"), !camera.fullLayout) { camera.fullLayout = false }
-                check(L("Full screen"), camera.fullLayout) { camera.fullLayout = true }
-                check(L("Grid"), showGrid) { showGrid.toggle() }
-                check(L("Level"), showLevel) { showLevel.toggle() }
-            }
-            if camera.captureMode == .photo {
-                Section(L("Digital zoom")) {
-                    check(L("Frame"), camera.zoomStyle == .frame) { camera.zoomStyle = .frame }
-                    check(L("Zoom in"), camera.zoomStyle == .full) { camera.zoomStyle = .full }
-                }
-                if !camera.fullLayout {
-                    Menu {
-                        ForEach(AspectRatio.allCases) { r in
-                            check(r.rawValue, camera.ratio == r) { camera.ratio = r }
-                        }
-                    } label: { Label(L("Ratio") + "  " + camera.ratio.rawValue, systemImage: "aspectratio") }
-                }
-                Section(L("Photo")) {
-                    if camera.proRAWSupported && camera.position == .back {
-                        check("ProRAW", camera.proRAW) { camera.proRAW.toggle() }
-                    }
-                    check(L("Editable"), camera.saveMode == .editable) {
-                        camera.saveMode = camera.saveMode == .editable ? .bake : .editable
-                    }
-                    check(L("Date stamp"), camera.dateStamp) { camera.dateStamp.toggle() }
-                }
-            }
-            Button { showSettings = true } label: { Label(L("Settings"), systemImage: "gearshape") }
-        } label: {
-            Image(systemName: "ellipsis")
-                .font(.system(size: 17, weight: .bold))
-                .foregroundStyle(.white)
-                .frame(width: 40, height: 32)
-                .contentShape(Rectangle())
-                .shadow(radius: 3)
-        }
-    }
-
-    /// Menu row with a checkmark when on.
-    @ViewBuilder
-    private func check(_ title: String, _ on: Bool, _ action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            if on { Label(title, systemImage: "checkmark") } else { Text(title) }
-        }
+    private func badge(_ text: String, dim: Bool = false) -> some View {
+        Text(text)
+            .font(.system(size: 10, weight: .bold))
+            .padding(.horizontal, 7).padding(.vertical, 4)
+            .background(Capsule().fill(dim ? Color.black.opacity(0.45) : Color.yellow))
+            .foregroundStyle(dim ? Color.white : .black)
     }
 
     private var bottomPills: some View {
         VStack(spacing: 10) {
             Spacer()
+            if camera.manualMode { manualBar }
             if showTemp {
                 HStack(spacing: 10) {
                     Image(systemName: "snowflake").font(.system(size: 12))
@@ -326,10 +345,8 @@ struct CameraScreen: View {
                     .foregroundStyle(showTemp || abs(camera.settings.temperature) > 0.02 ? Color.black : .white)
                     .background(Circle().fill(showTemp || abs(camera.settings.temperature) > 0.02 ? Color.white : .clear))
                 }
-                if camera.position == .back {
-                    Button { camera.nextZoomPreset() } label: {
-                        pill { Text("\(camera.focalLength)").font(.system(size: 15, weight: .semibold).monospacedDigit()) }
-                    }
+                if camera.position == .back && camera.lensPresets.count > 1 {
+                    lensButtons
                 }
                 Button { camera.resetExposure() } label: {
                     pill(wide: true) {
@@ -342,6 +359,131 @@ struct CameraScreen: View {
                 }
             }
             .padding(.bottom, 14)
+        }
+    }
+
+    // MARK: Lens buttons (.5 / 1 / 2 / 3)
+    private var lensButtons: some View {
+        let presets = camera.lensPresets
+        let z = camera.zoomDisplay
+        let active = presets.last { $0 <= z + 0.02 } ?? presets.first ?? 1
+        return HStack(spacing: 2) {
+            ForEach(presets, id: \.self) { p in
+                let on = p == active
+                Button { camera.setZoom(p) } label: {
+                    Text(on ? zoomLabel(z, short: false) : zoomLabel(p, short: true))
+                        .font(.system(size: on ? 13 : 11, weight: .bold).monospacedDigit())
+                        .foregroundStyle(on ? Color.yellow : .white)
+                        .frame(width: on ? 38 : 30, height: on ? 38 : 30)
+                        .background(Circle().fill(.black.opacity(on ? 0.55 : 0.3)))
+                }
+            }
+        }
+        .padding(3)
+        .background(Capsule().fill(.black.opacity(0.25)))
+        .animation(.easeOut(duration: 0.15), value: active)
+    }
+
+    private func zoomLabel(_ z: CGFloat, short: Bool) -> String {
+        let r = (z * 10).rounded() / 10
+        var t = abs(r - r.rounded()) < 0.05 ? String(Int(r.rounded())) : String(format: "%.1f", r)
+        if t.hasPrefix("0.") { t.removeFirst() }
+        return short ? t : t + "×"
+    }
+
+    // MARK: Manual controls
+    private var manualBar: some View {
+        VStack(spacing: 8) {
+            if let c = manualControl {
+                manualSlider(c)
+                    .padding(.horizontal, 14).padding(.vertical, 6)
+                    .background(Capsule().fill(.black.opacity(0.5)))
+                    .padding(.horizontal, 22)
+            }
+            HStack(spacing: 6) {
+                ForEach(ManualControl.allCases) { c in
+                    Button {
+                        withAnimation(.easeOut(duration: 0.15)) { manualControl = manualControl == c ? nil : c }
+                    } label: {
+                        VStack(spacing: 1) {
+                            Text(c.rawValue).font(.system(size: 9, weight: .bold))
+                            Text(manualValue(c)).font(.system(size: 12, weight: .semibold).monospacedDigit())
+                        }
+                        .foregroundStyle(isManual(c) ? Color.yellow : .white)
+                        .frame(width: 58, height: 38)
+                        .background(RoundedRectangle(cornerRadius: 10).fill(.black.opacity(manualControl == c ? 0.65 : 0.4)))
+                    }
+                }
+            }
+        }
+        .foregroundStyle(.white)
+    }
+
+    private func isManual(_ c: ManualControl) -> Bool {
+        switch c {
+        case .iso: return camera.manualISO != nil
+        case .shutter: return camera.manualShutter != nil
+        case .wb: return camera.manualKelvin != nil
+        case .focus: return camera.manualFocus != nil
+        }
+    }
+
+    private func manualValue(_ c: ManualControl) -> String {
+        switch c {
+        case .iso: return camera.manualISO.map { String(Int($0)) } ?? "A"
+        case .shutter: return camera.manualShutter.map(shutterText) ?? "A"
+        case .wb: return camera.manualKelvin.map { "\(Int($0 / 100) * 100)K" } ?? "A"
+        case .focus: return camera.manualFocus.map { String(format: "%.2f", $0) } ?? "A"
+        }
+    }
+
+    private func shutterText(_ s: Double) -> String {
+        s >= 0.5 ? String(format: "%.1f\"", s) : "1/\(Int((1 / s).rounded()))"
+    }
+
+    @ViewBuilder
+    private func manualSlider(_ c: ManualControl) -> some View {
+        HStack(spacing: 10) {
+            Button { setAuto(c) } label: {
+                Text("A").font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(isManual(c) ? Color.white : .black)
+                    .frame(width: 28, height: 28)
+                    .background(Circle().fill(isManual(c) ? Color.white.opacity(0.15) : .yellow))
+            }
+            switch c {
+            case .iso:
+                let r = camera.isoRange
+                Slider(value: Binding(
+                    get: { Double(log2(camera.manualISO ?? camera.liveISO)) },
+                    set: { camera.manualISO = Float(pow(2, $0)).rounded() }),
+                       in: Double(log2(r.lowerBound))...Double(log2(r.upperBound)))
+            case .shutter:
+                let r = camera.shutterRange
+                Slider(value: Binding(
+                    get: { log2(camera.manualShutter ?? camera.liveShutter) },
+                    set: { camera.manualShutter = pow(2, $0) }),
+                       in: log2(r.lowerBound)...log2(r.upperBound))
+            case .wb:
+                Slider(value: Binding(
+                    get: { Double(camera.manualKelvin ?? 5500) },
+                    set: { camera.manualKelvin = Float($0) }), in: 2500...10000)
+            case .focus:
+                Image(systemName: "camera.macro").font(.system(size: 12))
+                Slider(value: Binding(
+                    get: { Double(camera.manualFocus ?? 0.5) },
+                    set: { camera.manualFocus = Float($0) }), in: 0...1)
+                Image(systemName: "mountain.2").font(.system(size: 12))
+            }
+        }
+        .tint(.yellow)
+    }
+
+    private func setAuto(_ c: ManualControl) {
+        switch c {
+        case .iso: camera.manualISO = nil
+        case .shutter: camera.manualShutter = nil
+        case .wb: camera.manualKelvin = nil
+        case .focus: camera.manualFocus = nil
         }
     }
 
@@ -469,23 +611,27 @@ struct CameraScreen: View {
 
             Spacer()
 
-            Button(action: shoot) {
-                ZStack {
-                    Circle().stroke(.white, lineWidth: 4).frame(width: 78, height: 78)
-                    if camera.captureMode == .video {
-                        RoundedRectangle(cornerRadius: camera.isRecording ? 6 : 32)
-                            .fill(Color.red)
-                            .frame(width: camera.isRecording ? 30 : 64, height: camera.isRecording ? 30 : 64)
-                            .animation(.easeOut(duration: 0.2), value: camera.isRecording)
-                    } else {
-                        Circle().fill(camera.isCapturing ? Color.gray : .white).frame(width: 64, height: 64)
-                        if camera.countdown > 0 {
-                            Image(systemName: "xmark").font(.system(size: 20, weight: .bold)).foregroundStyle(.black)
-                        }
+            ZStack {
+                Circle().stroke(.white, lineWidth: 4).frame(width: 78, height: 78)
+                if camera.captureMode == .video {
+                    RoundedRectangle(cornerRadius: camera.isRecording ? 6 : 32)
+                        .fill(Color.red)
+                        .frame(width: camera.isRecording ? 30 : 64, height: camera.isRecording ? 30 : 64)
+                        .animation(.easeOut(duration: 0.2), value: camera.isRecording)
+                } else {
+                    Circle().fill(camera.isCapturing || camera.isBursting ? Color.gray : .white).frame(width: 64, height: 64)
+                    if camera.countdown > 0 {
+                        Image(systemName: "xmark").font(.system(size: 20, weight: .bold)).foregroundStyle(.black)
                     }
                 }
             }
-            .disabled(camera.isCapturing)
+            .frame(width: 84, height: 84)
+            .contentShape(Circle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { _ in shutterDown() }
+                    .onEnded { _ in shutterUp() }
+            )
 
             Spacer()
 
@@ -503,6 +649,31 @@ struct CameraScreen: View {
             }
         }
         .padding(.horizontal, 30)
+    }
+
+    /// Tap = one photo; hold (photo mode, no timer) = burst.
+    private func shutterDown() {
+        guard pressStart == nil else { return }
+        pressStart = Date()
+        guard camera.captureMode == .photo, camera.timerSeconds == 0, camera.countdown == 0,
+              !camera.doubleExposure else { return }
+        let work = DispatchWorkItem {
+            UIImpactFeedbackGenerator(style: .rigid).impactOccurred()
+            camera.startBurst()
+        }
+        burstWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45, execute: work)
+    }
+
+    private func shutterUp() {
+        pressStart = nil
+        burstWork?.cancel()
+        burstWork = nil
+        if camera.isBursting {
+            camera.stopBurst()
+        } else if !camera.isCapturing {
+            shoot()
+        }
     }
 
     private func shoot() {
@@ -534,11 +705,108 @@ struct LookDrawer: View {
                 AdjustPanel(settings: $camera.settings, lookID: camera.look.id, onReset: camera.resetSettings)
             } else {
                 LookPicker(selectedID: camera.look.id, activePresetID: camera.activePresetID,
-                           onSelect: { camera.select($0) }, onSelectPreset: { camera.apply($0) })
+                           onSelect: { camera.select($0) }, onSelectPreset: { camera.apply($0) },
+                           referenceSource: { camera.latestFrame })
             }
             Spacer(minLength: 0)
         }
         .padding(.top, 20)
         .foregroundStyle(.white)
+    }
+}
+
+/// Quick settings (replaces the old ••• menu): plain buttons, stable while the preview redraws.
+struct QuickPanel: View {
+    @ObservedObject var camera: CameraModel
+    @Binding var showGrid: Bool
+    @Binding var showLevel: Bool
+    let openSettings: () -> Void
+
+    private let cols = [GridItem(.adaptive(minimum: 96), spacing: 8)]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            section(L("Viewfinder")) {
+                chip(L("Card"), "rectangle.portrait", !camera.fullLayout) { camera.fullLayout = false }
+                chip(L("Full screen"), "iphone", camera.fullLayout) { camera.fullLayout = true }
+                chip(L("Grid"), "grid", showGrid) { showGrid.toggle() }
+                chip(L("Level"), "level", showLevel) { showLevel.toggle() }
+            }
+            if camera.captureMode == .photo {
+                section(L("Digital zoom")) {
+                    chip(L("Frame"), "viewfinder", camera.zoomStyle == .frame) { camera.zoomStyle = .frame }
+                    chip(L("Zoom in"), "plus.magnifyingglass", camera.zoomStyle == .full) { camera.zoomStyle = .full }
+                }
+                if !camera.fullLayout {
+                    section(L("Ratio")) {
+                        ForEach(AspectRatio.allCases) { r in
+                            chip(r.rawValue, nil, camera.ratio == r) { camera.ratio = r }
+                        }
+                    }
+                }
+                section(L("Photo")) {
+                    if camera.proRAWSupported && camera.position == .back {
+                        chip("ProRAW", "r.square", camera.proRAW) { camera.proRAW.toggle() }
+                    }
+                    if camera.position == .back {
+                        chip("48MP", "square.grid.3x3", camera.highRes) { camera.highRes.toggle() }
+                    }
+                    chip(L("Editable"), "slider.horizontal.3", camera.saveMode == .editable) {
+                        camera.saveMode = camera.saveMode == .editable ? .bake : .editable
+                    }
+                    chip(L("Date stamp"), "calendar", camera.dateStamp) { camera.dateStamp.toggle() }
+                    chip(L("Double exposure"), "circle.circle", camera.doubleExposure) { camera.doubleExposure.toggle() }
+                    chip(L("Manual"), "dial.medium", camera.manualMode) { camera.manualMode.toggle() }
+                }
+            } else {
+                section(L("Video")) {
+                    chip(L("Cinematic"), "film", camera.cinematic) { camera.cinematic.toggle() }
+                    chip("4K", "4k.tv", camera.video4K) { camera.video4K.toggle() }
+                    ForEach([24, 30, 60], id: \.self) { f in
+                        chip("\(f) fps", nil, !camera.cinematic && camera.videoFPS == f) {
+                            camera.cinematic = false
+                            camera.videoFPS = f
+                        }
+                    }
+                    chip(L("Manual"), "dial.medium", camera.manualMode) { camera.manualMode.toggle() }
+                }
+            }
+            Button(action: openSettings) {
+                Label(L("Settings"), systemImage: "gearshape")
+                    .font(.system(size: 14, weight: .semibold))
+                    .frame(maxWidth: .infinity, minHeight: 40)
+                    .background(RoundedRectangle(cornerRadius: 12).fill(Color.white.opacity(0.08)))
+            }
+        }
+        .padding(14)
+        .foregroundStyle(.white)
+        .background(RoundedRectangle(cornerRadius: 22, style: .continuous).fill(.ultraThinMaterial))
+        .environment(\.colorScheme, .dark)
+    }
+
+    private func section<C: View>(_ title: String, @ViewBuilder _ content: () -> C) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title.uppercased())
+                .font(.system(size: 10, weight: .bold))
+                .foregroundStyle(.white.opacity(0.5))
+            LazyVGrid(columns: cols, alignment: .leading, spacing: 8) { content() }
+        }
+    }
+
+    private func chip(_ title: String, _ icon: String?, _ on: Bool, _ action: @escaping () -> Void) -> some View {
+        Button {
+            UISelectionFeedbackGenerator().selectionChanged()
+            action()
+        } label: {
+            HStack(spacing: 5) {
+                if let icon { Image(systemName: icon).font(.system(size: 12, weight: .semibold)) }
+                Text(title).font(.system(size: 12, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.8)
+            }
+            .foregroundStyle(on ? Color.black : .white)
+            .frame(maxWidth: .infinity, minHeight: 34)
+            .padding(.horizontal, 6)
+            .background(RoundedRectangle(cornerRadius: 10).fill(on ? Color.yellow : Color.white.opacity(0.1)))
+        }
+        .buttonStyle(.plain)
     }
 }

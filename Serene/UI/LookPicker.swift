@@ -1,5 +1,7 @@
 import SwiftUI
 import UniformTypeIdentifiers
+import PhotosUI
+import CoreImage
 
 /// Look picker with category tabs, so the strip stays short:
 /// ★ Favourites · Serene · Pack · Presets · Imported.
@@ -8,6 +10,8 @@ struct LookPicker: View {
     var activePresetID: String? = nil
     let onSelect: (FilmLook) -> Void
     var onSelectPreset: ((UserPreset) -> Void)? = nil
+    /// The image a reference look is matched from (current camera frame / photo being edited).
+    var referenceSource: (() -> CIImage?)? = nil
 
     enum Tab: String, CaseIterable, Identifiable {
         case favorites, serene, pack, presets, imported
@@ -28,6 +32,8 @@ struct LookPicker: View {
     @AppStorage("lookTab") private var tabRaw = Tab.serene.rawValue
     @State private var importing = false
     @State private var message: String?
+    @State private var referenceItem: PhotosPickerItem?
+    @State private var buildingReference = false
 
     private var tab: Tab { Tab(rawValue: tabRaw) ?? .serene }
 
@@ -90,8 +96,9 @@ struct LookPicker: View {
                         if store.presets.isEmpty { hint(L("Save your settings as a preset from the adjust panel")) }
                         ForEach(store.presets) { presetTile($0) }
                     case .imported:
-                        ForEach(library.imported) { tile($0) }
+                        referenceTile
                         importTile
+                        ForEach(library.imported) { tile($0) }
                     }
                 }
                 .padding(.horizontal, 16)
@@ -172,6 +179,47 @@ struct LookPicker: View {
         .contextMenu {
             Button(role: .destructive) { store.deletePreset(preset) } label: {
                 Label(L("Delete preset"), systemImage: "trash")
+            }
+        }
+    }
+
+    /// "From photo": builds a look that matches a reference photo.
+    private var referenceTile: some View {
+        PhotosPicker(selection: $referenceItem, matching: .images, photoLibrary: .shared()) {
+            VStack(spacing: 4) {
+                RoundedRectangle(cornerRadius: 10)
+                    .strokeBorder(style: StrokeStyle(lineWidth: 1.5, dash: [4]))
+                    .foregroundStyle(.white.opacity(0.4))
+                    .frame(width: 50, height: 50)
+                    .overlay {
+                        if buildingReference { ProgressView() }
+                        else { Image(systemName: "eyedropper.halffull").foregroundStyle(.white.opacity(0.8)) }
+                    }
+                Text(L("From photo")).font(.system(size: 10.5)).foregroundStyle(.white.opacity(0.6))
+            }
+        }
+        .disabled(buildingReference)
+        .onChange(of: referenceItem) { _, item in
+            guard let item else { return }
+            buildingReference = true
+            let source = referenceSource?()
+            item.loadTransferable(type: Data.self) { result in
+                var name: String?
+                if case .success(let data?) = result,
+                   let ref = CIImage(data: data, options: [.applyOrientationProperty: true]) {
+                    name = ReferenceLook.create(reference: ref, source: source)
+                }
+                DispatchQueue.main.async {
+                    buildingReference = false
+                    referenceItem = nil
+                    if let name {
+                        message = LF("Look \"%@\" created from your photo", name)
+                        onSelect(library.find("user:" + name + ".cube"))
+                    } else {
+                        message = L("Could not read that photo")
+                    }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { message = nil }
+                }
             }
         }
     }

@@ -10,6 +10,13 @@ enum SaveMode: String, CaseIterable, Identifiable {
     var badge: String { self == .bake ? "BAKE" : "EDIT" }
 }
 
+enum CaptureOutcome {
+    /// Saved to the library; thumbnail for the camera screen.
+    case saved(UIImage)
+    /// First frame of a double exposure, kept for the second shot (data + ghost preview).
+    case held(Data, UIImage)
+}
+
 enum CaptureError: LocalizedError {
     case noData, renderFailed
     var errorDescription: String? {
@@ -29,14 +36,19 @@ final class PhotoCaptureProcessor: NSObject, AVCapturePhotoCaptureDelegate {
     private let mode: SaveMode
     private let context: CIContext
     private let queue: DispatchQueue
-    private let completion: (Result<UIImage, Error>) -> Void
+    private let completion: (Result<CaptureOutcome, Error>) -> Void
+    private let doubleFirst: Data?
+    private let holdForDouble: Bool
 
     private var processedData: Data?
     private var rawData: Data?
     private var captureError: Error?
 
     init(recipe: FilmRecipe, mode: SaveMode, context: CIContext, queue: DispatchQueue,
-         completion: @escaping (Result<UIImage, Error>) -> Void) {
+         doubleFirst: Data? = nil, holdForDouble: Bool = false,
+         completion: @escaping (Result<CaptureOutcome, Error>) -> Void) {
+        self.doubleFirst = doubleFirst
+        self.holdForDouble = holdForDouble
         self.recipe = recipe
         self.mode = mode
         self.context = context
@@ -76,7 +88,24 @@ final class PhotoCaptureProcessor: NSObject, AVCapturePhotoCaptureDelegate {
             image = out
         }
         if image == nil { image = processed }
-        guard let base = image else { completion(.failure(CaptureError.renderFailed)); return }
+        guard var base = image else { completion(.failure(CaptureError.renderFailed)); return }
+
+        // Double exposure, shot 1: keep the photo and show it as a ghost.
+        if holdForDouble, let data = processedData {
+            let ghost = RecipeRenderer.render(base, recipe: recipe, seed: 0)
+            completion(.success(.held(data, makeThumbnail(ghost, size: 900) ?? UIImage())))
+            return
+        }
+        // Double exposure, shot 2: blend with the first frame (scaled to match).
+        if let first = doubleFirst, let a = CIImage(data: first, options: [.applyOrientationProperty: true]),
+           let kernel = FilmKernels.double {
+            let b = RecipeRenderer.normalized(base)
+            var aa = RecipeRenderer.normalized(a)
+            aa = aa.transformed(by: CGAffineTransform(scaleX: b.extent.width / aa.extent.width,
+                                                       y: b.extent.height / aa.extent.height))
+            if let blended = kernel.apply(extent: b.extent, arguments: [aa, b, Float(0.85)]) { base = blended }
+        }
+
         let filtered = RecipeRenderer.render(base, recipe: recipe, seed: CGFloat.random(in: 0...500))
 
         var props = processed?.properties ?? base.properties
@@ -92,12 +121,12 @@ final class PhotoCaptureProcessor: NSObject, AVCapturePhotoCaptureDelegate {
 
         let finish: (Result<Void, Error>) -> Void = { result in
             switch result {
-            case .success: self.completion(.success(thumb))
+            case .success: self.completion(.success(.saved(thumb)))
             case .failure(let e): self.completion(.failure(e))
             }
         }
 
-        switch mode {
+        switch doubleFirst != nil ? SaveMode.bake : mode {
         case .bake:
             guard let heic = context.heifRepresentation(of: final, format: .RGBA8, colorSpace: colorSpace, options: quality) else {
                 completion(.failure(CaptureError.renderFailed)); return
@@ -119,8 +148,8 @@ final class PhotoCaptureProcessor: NSObject, AVCapturePhotoCaptureDelegate {
         }
     }
 
-    private func makeThumbnail(_ image: CIImage) -> UIImage? {
-        let s = 200 / max(image.extent.width, image.extent.height)
+    private func makeThumbnail(_ image: CIImage, size: CGFloat = 200) -> UIImage? {
+        let s = size / max(image.extent.width, image.extent.height)
         let small = image.transformed(by: CGAffineTransform(scaleX: s, y: s))
         guard let cg = context.createCGImage(small, from: small.extent) else { return nil }
         return UIImage(cgImage: cg)

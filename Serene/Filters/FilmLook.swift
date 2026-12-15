@@ -16,6 +16,10 @@ struct FilmSettings: Codable, Equatable {
     var grainType: String = "iso400"  // see GrainType
     var grainSize: Double = 1.0     // 0.5...2
     var grainColor: Double = 0      // 0 mono ... 1 colour grain
+    var bloom: Double = 0           // 0...1   soft glow on highlights
+    var dust: Double = 0            // 0...1
+    var scratches: Double = 0       // 0...1
+    var filmBurn: Double = 0        // 0...1   orange burn from a frame edge
 }
 
 extension FilmSettings {
@@ -36,6 +40,10 @@ extension FilmSettings {
         grainType = try c.decodeIfPresent(String.self, forKey: .grainType) ?? d.grainType
         grainSize = try c.decodeIfPresent(Double.self, forKey: .grainSize) ?? d.grainSize
         grainColor = try c.decodeIfPresent(Double.self, forKey: .grainColor) ?? d.grainColor
+        bloom = try c.decodeIfPresent(Double.self, forKey: .bloom) ?? d.bloom
+        dust = try c.decodeIfPresent(Double.self, forKey: .dust) ?? d.dust
+        scratches = try c.decodeIfPresent(Double.self, forKey: .scratches) ?? d.scratches
+        filmBurn = try c.decodeIfPresent(Double.self, forKey: .filmBurn) ?? d.filmBurn
     }
 }
 
@@ -50,6 +58,11 @@ struct FilmRecipe: Codable, Equatable {
     var aspect: Double? = nil
     /// Digital zoom crop (Frame zoom style), e.g. 1.46 for 35mm on the 24mm lens.
     var zoom: Double? = nil
+    /// Random variant for light leak / film burn / dust placement.
+    var seed: Int? = nil
+    /// Geometry from the editor: quarter turns, straighten angle (degrees), crop aspect override.
+    var quarterTurns: Int? = nil
+    var straighten: Double? = nil
 }
 
 struct FilmLook: Identifiable, Equatable, Hashable {

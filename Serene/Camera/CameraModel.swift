@@ -1,4 +1,5 @@
 import AVFoundation
+import CoreMotion
 import CoreImage
 import UIKit
 
@@ -64,6 +65,27 @@ final class CameraModel: NSObject, ObservableObject {
     @Published private(set) var aeafLocked = false
     @Published private(set) var exposureBias: Float = 0
     @Published private(set) var countdown: Int = 0
+    @Published private(set) var burstCount = 0
+    @Published private(set) var isBursting = false
+    /// First frame of a double exposure (shown as a ghost over the viewfinder).
+    @Published private(set) var firstExposure: UIImage?
+    /// Zoom presets for the lens buttons (.5 / 1 / 2 / 3).
+    @Published private(set) var lensPresets: [CGFloat] = [1]
+    /// Phone held sideways (photos and videos are saved in landscape).
+    @Published private(set) var isLandscape = false
+
+    // Manual controls (nil = auto)
+    @Published private(set) var isoRange: ClosedRange<Float> = 32...3200
+    @Published private(set) var shutterRange: ClosedRange<Double> = (1.0 / 8000)...(1.0 / 4)
+    @Published private(set) var liveISO: Float = 100
+    @Published private(set) var liveShutter: Double = 1.0 / 60
+    @Published var manualMode = false {
+        didSet { if !manualMode { manualISO = nil; manualShutter = nil; manualKelvin = nil; manualFocus = nil } }
+    }
+    @Published var manualISO: Float? { didSet { applyManualExposure() } }
+    @Published var manualShutter: Double? { didSet { applyManualExposure() } }
+    @Published var manualKelvin: Float? { didSet { applyManualWhiteBalance() } }
+    @Published var manualFocus: Float? { didSet { applyManualFocus() } }
 
     // MARK: Preferences (persisted)
     @Published var saveMode: SaveMode = SaveMode(rawValue: UserDefaults.standard.string(forKey: "saveMode") ?? "") ?? .bake {
@@ -119,6 +141,24 @@ final class CameraModel: NSObject, ObservableObject {
         }
     }
     @Published private(set) var position: AVCaptureDevice.Position = .back
+    /// Double exposure: the next two shots are blended into one photo.
+    @Published var doubleExposure = false {
+        didSet { if !doubleExposure { clearDoubleExposure() } }
+    }
+    /// 48MP photos on the main camera.
+    @Published var highRes: Bool = UserDefaults.standard.bool(forKey: "highRes") {
+        didSet {
+            CameraModel.defaults.set(highRes, forKey: "highRes")
+            sessionQueue.async { self.configurePhotoDimensions() }
+        }
+    }
+    /// Cinematic video: 24 fps and a 2.39:1 frame when the phone is held sideways.
+    @Published var cinematic: Bool = UserDefaults.standard.bool(forKey: "cinematic") {
+        didSet {
+            CameraModel.defaults.set(cinematic, forKey: "cinematic")
+            reapplyVideoConfig()
+        }
+    }
     /// Digital zoom: Frame (preview stays wide, a frame marks the crop) or Full (preview zooms in).
     @Published var zoomStyle: ZoomStyle = ZoomStyle(rawValue: UserDefaults.standard.string(forKey: "zoomStyle") ?? "") ?? .frame {
         didSet {
@@ -158,6 +198,12 @@ final class CameraModel: NSObject, ObservableObject {
     private var configured = false
     private var biasStart: Float = 0
     private var countdownTimer: Timer?
+    private var burstTimer: Timer?
+    private var firstExposureData: Data?
+    private let motion = CMMotionManager()
+    /// Rotation for photos/videos from how the phone is held (90 = portrait).
+    private var captureAngle: CGFloat = 90
+    private var recordAngle: CGFloat = 90
 
     /// An optical camera position the zoom can rest on (real lens, no crop).
     private struct Stop {
@@ -184,6 +230,16 @@ final class CameraModel: NSObject, ObservableObject {
     private var _latestFrame: CIImage?
     private var _renderLook: FilmLook = CameraModel.savedLook()
     private var _renderSettings: FilmSettings = CameraModel.savedLook().defaults
+    private var _effectSeed = Int.random(in: 0..<1000)
+
+    /// Variant for light leak / film burn / dust: the preview shows the one the next photo gets.
+    var effectSeed: Int {
+        lock.lock(); defer { lock.unlock() }
+        return _effectSeed
+    }
+    private func newEffectSeed() {
+        lock.lock(); _effectSeed = Int.random(in: 0..<1000); lock.unlock()
+    }
 
     var latestFrame: CIImage? {
         lock.lock(); defer { lock.unlock() }
@@ -204,6 +260,7 @@ final class CameraModel: NSObject, ObservableObject {
 
     // MARK: Lifecycle
     func start() {
+        startMotion()
         let status = AVCaptureDevice.authorizationStatus(for: .video)
         permission = status
         switch status {
@@ -224,6 +281,8 @@ final class CameraModel: NSObject, ObservableObject {
 
     func stop() {
         if isRecording { stopRecording() }
+        stopBurst()
+        if motion.isDeviceMotionActive { motion.stopDeviceMotionUpdates() }
         cancelCountdown()
         sessionQueue.async {
             if self.session.isRunning { self.session.stopRunning() }
@@ -314,6 +373,8 @@ final class CameraModel: NSObject, ObservableObject {
         configured = currentInput != nil
         if captureMode == .video { applyCaptureMode(.video) }
         applyTotalZoom(1)
+        let list = presets
+        DispatchQueue.main.async { self.lensPresets = list }
     }
 
     /// Swaps the active camera input. Call inside begin/commitConfiguration.
@@ -330,6 +391,8 @@ final class CameraModel: NSObject, ObservableObject {
         fixConnections()
         applySwitchingBehavior(newDevice)
         configureRAW()
+        configurePhotoDimensions()
+        readManualRanges(newDevice)
         let flash = newDevice.hasFlash
         DispatchQueue.main.async {
             self.flashSupported = flash
@@ -386,6 +449,11 @@ final class CameraModel: NSObject, ObservableObject {
         var p = stops.map(\.mult)
         if position == .back, p.contains(1), !p.contains(2) { p.append(2) }
         return p.sorted()
+    }
+
+    /// Lens button: jump to a preset zoom.
+    func setZoom(_ z: CGFloat) {
+        sessionQueue.async { self.applyTotalZoom(z) }
     }
 
     /// Tap on the focal pill: next lens / preset.
@@ -572,7 +640,12 @@ final class CameraModel: NSObject, ObservableObject {
     }
 
     func cycleTimer() {
-        timerSeconds = timerSeconds == 0 ? 3 : (timerSeconds == 3 ? 10 : 0)
+        switch timerSeconds {
+        case 0: timerSeconds = 3
+        case 3: timerSeconds = 5
+        case 5: timerSeconds = 10
+        default: timerSeconds = 0
+        }
     }
 
     // MARK: Photo / Video mode
@@ -605,11 +678,7 @@ final class CameraModel: NSObject, ObservableObject {
         guard configured else { return }
         session.beginConfiguration()
         if mode == .video {
-            if video4K && session.canSetSessionPreset(.hd4K3840x2160) {
-                session.sessionPreset = .hd4K3840x2160
-            } else if session.canSetSessionPreset(.hd1920x1080) {
-                session.sessionPreset = .hd1920x1080
-            }
+            if session.canSetSessionPreset(.high) { session.sessionPreset = .high }
             if audioInput == nil, AVCaptureDevice.authorizationStatus(for: .audio) == .authorized,
                let mic = AVCaptureDevice.default(for: .audio),
                let input = try? AVCaptureDeviceInput(device: mic), session.canAddInput(input) {
@@ -625,41 +694,85 @@ final class CameraModel: NSObject, ObservableObject {
             if session.canSetSessionPreset(.photo) { session.sessionPreset = .photo }
         }
         session.commitConfiguration()
+        if let d = device {
+            if mode == .video { applyVideoFormat(d) } else { resetFrameRate(d) }
+            applySwitchingBehavior(d)
+        }
         fixConnections()
         configureRAW()
-        if let d = device {
-            applySwitchingBehavior(d)
-            applyFrameRate(d, video: mode == .video)
-        }
+        configurePhotoDimensions()
         applyTotalZoom(totalZoom)
     }
 
-    private func applyFrameRate(_ d: AVCaptureDevice, video: Bool) {
+    /// Picks a camera format with the wanted resolution and frame rate (1080p/4K, 24/30/60).
+    private func applyVideoFormat(_ d: AVCaptureDevice) {
+        let fps = Double(cinematic ? 24 : videoFPS)
+        let target: (Int32, Int32) = video4K ? (3840, 2160) : (1920, 1080)
+        func matches(_ f: AVCaptureDevice.Format, _ size: (Int32, Int32)) -> Bool {
+            let dims = CMVideoFormatDescriptionGetDimensions(f.formatDescription)
+            let sub = CMFormatDescriptionGetMediaSubType(f.formatDescription)
+            let ok420 = sub == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange || sub == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
+            return dims.width == size.0 && dims.height == size.1 && ok420 &&
+                f.videoSupportedFrameRateRanges.contains { $0.minFrameRate <= fps && fps <= $0.maxFrameRate }
+        }
+        var format = d.formats.first { matches($0, target) }
+        if format == nil && video4K { format = d.formats.first { matches($0, (1920, 1080)) } }
         guard (try? d.lockForConfiguration()) != nil else { return }
-        if video {
-            let fps = Double(videoFPS)
-            let ok = d.activeFormat.videoSupportedFrameRateRanges.contains { $0.minFrameRate <= fps && fps <= $0.maxFrameRate }
-            if ok {
-                let t = CMTime(value: 1, timescale: CMTimeScale(videoFPS))
-                d.activeVideoMinFrameDuration = t
-                d.activeVideoMaxFrameDuration = t
-            }
+        if let format {
+            d.activeFormat = format
+            let t = CMTime(value: 1, timescale: CMTimeScale(fps))
+            d.activeVideoMinFrameDuration = t
+            d.activeVideoMaxFrameDuration = t
         } else {
-            d.activeVideoMinFrameDuration = .invalid
-            d.activeVideoMaxFrameDuration = .invalid
+            DispatchQueue.main.async { self.toast = LF("%d fps is not available at this resolution", Int(fps)) }
         }
         d.unlockForConfiguration()
     }
 
+    private func resetFrameRate(_ d: AVCaptureDevice) {
+        guard (try? d.lockForConfiguration()) != nil else { return }
+        d.activeVideoMinFrameDuration = .invalid
+        d.activeVideoMaxFrameDuration = .invalid
+        d.unlockForConfiguration()
+    }
+
+    // MARK: Orientation (from gravity, so it works even with rotation lock on)
+    private func startMotion() {
+        guard motion.isDeviceMotionAvailable, !motion.isDeviceMotionActive else { return }
+        motion.deviceMotionUpdateInterval = 0.2
+        motion.startDeviceMotionUpdates(to: .main) { [weak self] data, _ in
+            guard let self, let g = data?.gravity else { return }
+            var angle = self.captureAngle
+            if abs(g.x) > 0.7 && abs(g.x) > abs(g.y) {
+                angle = g.x < 0 ? 0 : 180           // top of phone pointing left : right
+            } else if abs(g.y) > 0.6 {
+                angle = g.y < 0 ? 90 : 270           // upright : upside down
+            }
+            if angle != self.captureAngle {
+                self.captureAngle = angle
+                self.isLandscape = angle == 0 || angle == 180
+            }
+        }
+    }
+
+    /// Rotation to apply for the current device and orientation.
+    private func outputAngle() -> CGFloat {
+        guard position == .front, isLandscape else { return captureAngle }
+        return captureAngle == 0 ? 180 : 0   // the front camera is mirrored
+    }
+
+    // MARK: Recording
     func startRecording() {
         guard captureMode == .video, !isRecording, configured else { return }
         isRecording = true
         recordingSeconds = 0
+        let angle = outputAngle()
         recordTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             self?.recordingSeconds += 1
         }
         videoQueue.async {
             self.recordFrame = 0
+            self.recordAngle = angle
             self.wantsRecording = true
         }
     }
@@ -722,16 +835,140 @@ final class CameraModel: NSObject, ObservableObject {
         countdown = 0
     }
 
-    private func capture() {
-        guard !isCapturing, configured, captureMode == .photo else { return }
-        isCapturing = true
+    // MARK: Burst (hold the shutter)
+    func startBurst() {
+        guard captureMode == .photo, !isBursting, !doubleExposure else { return }
+        isBursting = true
+        burstCount = 0
+        burstTimer = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { [weak self] _ in
+            guard let self else { return }
+            if self.burstCount >= 30 { self.stopBurst(); return }
+            if self.inFlight.count < 4 { self.capture(burst: true) }
+        }
+    }
+
+    func stopBurst() {
+        burstTimer?.invalidate()
+        burstTimer = nil
+        if isBursting {
+            isBursting = false
+            if burstCount > 0 { toast = LF("%d photos saved", burstCount) }
+        }
+    }
+
+    // MARK: Double exposure
+    func clearDoubleExposure() {
+        firstExposure = nil
+        firstExposureData = nil
+    }
+
+    // MARK: Manual controls
+    private func readManualRanges(_ d: AVCaptureDevice) {
+        let f = d.activeFormat
+        let iso = Float(f.minISO)...Float(max(f.maxISO, f.minISO + 1))
+        let minS = max(CMTimeGetSeconds(f.minExposureDuration), 1.0 / 16000)
+        let maxS = min(CMTimeGetSeconds(f.maxExposureDuration), 1.0)
+        let sh = minS...max(maxS, minS * 2)
+        let liveI = d.iso, liveS = CMTimeGetSeconds(d.exposureDuration)
+        DispatchQueue.main.async {
+            self.isoRange = iso
+            self.shutterRange = sh
+            self.liveISO = liveI
+            self.liveShutter = liveS.isFinite ? liveS : 1.0 / 60
+        }
+        applyManualExposure(); applyManualWhiteBalance(); applyManualFocus()
+    }
+
+    private func applyManualExposure() {
+        let iso = manualISO, shutter = manualShutter
+        sessionQueue.async {
+            guard let d = self.device, (try? d.lockForConfiguration()) != nil else { return }
+            defer { d.unlockForConfiguration() }
+            if iso == nil && shutter == nil {
+                if d.isExposureModeSupported(.continuousAutoExposure) { d.exposureMode = .continuousAutoExposure }
+                return
+            }
+            guard d.isExposureModeSupported(.custom) else { return }
+            let f = d.activeFormat
+            let useISO = min(max(iso ?? d.iso, f.minISO), f.maxISO)
+            var dur = shutter.map { CMTime(seconds: $0, preferredTimescale: 1_000_000) } ?? d.exposureDuration
+            if CMTimeCompare(dur, f.minExposureDuration) < 0 { dur = f.minExposureDuration }
+            if CMTimeCompare(dur, f.maxExposureDuration) > 0 { dur = f.maxExposureDuration }
+            d.setExposureModeCustom(duration: dur, iso: useISO, completionHandler: nil)
+        }
+    }
+
+    private func applyManualWhiteBalance() {
+        let k = manualKelvin
+        sessionQueue.async {
+            guard let d = self.device, (try? d.lockForConfiguration()) != nil else { return }
+            defer { d.unlockForConfiguration() }
+            guard let k else {
+                if d.isWhiteBalanceModeSupported(.continuousAutoWhiteBalance) { d.whiteBalanceMode = .continuousAutoWhiteBalance }
+                return
+            }
+            guard d.isLockingWhiteBalanceWithCustomDeviceGainsSupported else { return }
+            var gains = d.deviceWhiteBalanceGains(for: AVCaptureDevice.WhiteBalanceTemperatureAndTintValues(temperature: k, tint: 0))
+            let maxG = d.maxWhiteBalanceGain
+            gains.redGain = min(max(gains.redGain, 1), maxG)
+            gains.greenGain = min(max(gains.greenGain, 1), maxG)
+            gains.blueGain = min(max(gains.blueGain, 1), maxG)
+            d.setWhiteBalanceModeLocked(with: gains, completionHandler: nil)
+        }
+    }
+
+    private func applyManualFocus() {
+        let lens = manualFocus
+        sessionQueue.async {
+            guard let d = self.device, (try? d.lockForConfiguration()) != nil else { return }
+            defer { d.unlockForConfiguration() }
+            if let lens, d.isLockingFocusWithCustomLensPositionSupported {
+                d.setFocusModeLocked(lensPosition: min(max(lens, 0), 1), completionHandler: nil)
+            } else if lens == nil, d.isFocusModeSupported(.continuousAutoFocus) {
+                d.focusMode = .continuousAutoFocus
+            }
+        }
+    }
+
+    /// 12MP (default) or the largest size the camera offers (48MP on the main lens).
+    private func configurePhotoDimensions() {
+        guard let d = device else { return }
+        let dims = d.activeFormat.supportedMaxPhotoDimensions
+        guard !dims.isEmpty else { return }
+        let target: CMVideoDimensions
+        if highRes {
+            target = dims.max { Int($0.width) * Int($0.height) < Int($1.width) * Int($1.height) }!
+        } else {
+            target = dims.min { abs(Int($0.width) * Int($0.height) - 12_192_768) < abs(Int($1.width) * Int($1.height) - 12_192_768) }!
+        }
+        photoOutput.maxPhotoDimensions = target
+    }
+
+    // MARK: Capture
+    private func capture(burst: Bool = false) {
+        guard configured, captureMode == .photo else { return }
+        if !burst {
+            guard !isCapturing else { return }
+            isCapturing = true
+        } else {
+            burstCount += 1
+        }
+        let landscape = isLandscape
+        let angle = outputAngle()
+        var aspect: Double? = fullLayout ? screenAspect : (ratio == .r3x4 ? nil : ratio.value)
+        if landscape, let a = aspect { aspect = 1 / a }
         let recipe = FilmRecipe(lookID: look.id, settings: settings,
                                 stamp: dateStamp ? DateStamp.text() : nil,
-                                aspect: fullLayout ? screenAspect : (ratio == .r3x4 ? nil : ratio.value),
-                                zoom: cropFactor > 1.01 ? Double(cropFactor) : nil)
+                                aspect: aspect,
+                                zoom: cropFactor > 1.01 ? Double(cropFactor) : nil,
+                                seed: effectSeed)
+        newEffectSeed()
         let mode = saveMode
-        let wantRAW = proRAW && position == .back
-        let flash = flashMode
+        let wantRAW = proRAW && position == .back && !burst && !doubleExposure
+        let flash = burst ? AVCaptureDevice.FlashMode.off : flashMode
+        let isDouble = doubleExposure && !burst
+        let first = firstExposureData
+        let hold = isDouble && first == nil
 
         sessionQueue.async {
             var photoSettings: AVCapturePhotoSettings?
@@ -747,22 +984,42 @@ final class CameraModel: NSObject, ObservableObject {
                 photoSettings = processedFormat.map { AVCapturePhotoSettings(format: $0) } ?? AVCapturePhotoSettings()
             }
             guard let photoSettings else { return }
-            photoSettings.photoQualityPrioritization = .quality
+            photoSettings.photoQualityPrioritization = burst ? .speed : .quality
+            if burst, let small = self.device?.activeFormat.supportedMaxPhotoDimensions.min(by: {
+                Int($0.width) * Int($0.height) < Int($1.width) * Int($1.height)
+            }) {
+                // Burst favours speed: 12MP.
+                photoSettings.maxPhotoDimensions = small
+            } else {
+                photoSettings.maxPhotoDimensions = self.photoOutput.maxPhotoDimensions
+            }
             if self.photoOutput.supportedFlashModes.contains(flash) { photoSettings.flashMode = flash }
+            if let c = self.photoOutput.connection(with: .video), c.isVideoRotationAngleSupported(angle) {
+                c.videoRotationAngle = angle
+            }
             let uid = photoSettings.uniqueID
 
             let processor = PhotoCaptureProcessor(
                 recipe: recipe, mode: mode,
                 context: self.processingContext,
-                queue: self.processQueue
+                queue: self.processQueue,
+                doubleFirst: hold ? nil : first,
+                holdForDouble: hold
             ) { [weak self] result in
                 DispatchQueue.main.async {
                     guard let self else { return }
                     self.inFlight[uid] = nil
-                    self.isCapturing = false
+                    if !burst { self.isCapturing = false }
                     switch result {
-                    case .success(let thumb): self.lastThumbnail = thumb
-                    case .failure(let error): self.toast = error.localizedDescription
+                    case .success(.saved(let thumb)):
+                        self.lastThumbnail = thumb
+                        if isDouble { self.clearDoubleExposure(); self.doubleExposure = false }
+                    case .success(.held(let data, let ghost)):
+                        self.firstExposureData = data
+                        self.firstExposure = ghost
+                        self.toast = L("First exposure taken — now take the second")
+                    case .failure(let error):
+                        self.toast = error.localizedDescription
                     }
                 }
             }
@@ -786,9 +1043,25 @@ extension CameraModel: AVCaptureVideoDataOutputSampleBufferDelegate, AVCaptureAu
 
         guard wantsRecording else { return }
         let time = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
+
+        // Frames arrive portrait (90°). Rotate to how the phone was held when recording started.
+        var frame = RecipeRenderer.normalized(image)
+        let delta = recordAngle - 90
+        if abs(delta) > 0.5 {
+            let e = frame.extent
+            frame = RecipeRenderer.normalized(frame.transformed(by:
+                CGAffineTransform(translationX: -e.midX, y: -e.midY)
+                    .concatenating(CGAffineTransform(rotationAngle: -delta * .pi / 180))
+                    .concatenating(CGAffineTransform(translationX: e.midX, y: e.midY))))
+        }
+        // Cinematic: 2.39:1 when landscape.
+        if cinematic && frame.extent.width > frame.extent.height {
+            frame = RecipeRenderer.crop(frame, aspect: 2.39)
+        }
+
         if recorder == nil {
-            let w = Int(image.extent.width) & ~1
-            let h = Int(image.extent.height) & ~1
+            let w = Int(frame.extent.width) & ~1
+            let h = Int(frame.extent.height) & ~1
             let audio = audioInput != nil
                 ? audioOutput.recommendedAudioSettingsForAssetWriter(writingTo: .mov) as? [String: Any]
                 : nil
@@ -804,9 +1077,8 @@ extension CameraModel: AVCaptureVideoDataOutputSampleBufferDelegate, AVCaptureAu
         }
         recordFrame &+= 1
         let (look, settings) = renderState
-        let origin = RecipeRenderer.normalized(image)
-        let filtered = FilmPipeline.apply(origin, look: look, settings: settings,
-                                          grainSeed: CGFloat(recordFrame % 211) * 37)
+        let filtered = FilmPipeline.apply(frame, look: look, settings: settings,
+                                          grainSeed: CGFloat(recordFrame % 211) * 37, effectSeed: effectSeed)
         recorder?.appendVideo(filtered, at: time)
     }
 }

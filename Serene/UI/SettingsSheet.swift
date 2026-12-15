@@ -53,6 +53,7 @@ struct SettingsSheet: View {
                     Picker(L("Frame rate"), selection: $camera.videoFPS) {
                         Text("24 fps").tag(24)
                         Text("30 fps").tag(30)
+                        Text("60 fps").tag(60)
                     }
                     Toggle(L("Stabilisation"), isOn: $camera.stabilization)
                 } header: {

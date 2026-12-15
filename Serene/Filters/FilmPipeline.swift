@@ -3,12 +3,13 @@ import CoreImage.CIFilterBuiltins
 
 /// Turns a clean camera image into the film look. Used for the live preview,
 /// video frames and full-resolution photos, so what you see is what you get.
-/// Size-dependent effects (grain, halation, blur) scale with the image, so a
-/// 1.5K preview and a 12MP photo look alike.
+/// Size-dependent effects scale with the image, so a 1.5K preview and a 12/48MP
+/// photo look alike. Wide blurs run at quarter resolution to stay fast for video.
 enum FilmPipeline {
     private static let sRGB = CGColorSpace(name: CGColorSpace.sRGB)!
 
-    static func apply(_ input: CIImage, look: FilmLook, settings s: FilmSettings, grainSeed: CGFloat = 0) -> CIImage {
+    static func apply(_ input: CIImage, look: FilmLook, settings s: FilmSettings,
+                      grainSeed: CGFloat = 0, effectSeed: Int = 0) -> CIImage {
         let extent = input.extent
         let unit = max(extent.width, extent.height) / 1600.0
         var img = input
@@ -48,24 +49,11 @@ enum FilmPipeline {
             }
         }
 
-        // 3. Light leak from the top-right corner
-        if s.lightLeak > 0.001 {
-            let grad = CIFilter.radialGradient()
-            grad.center = CGPoint(x: extent.maxX, y: extent.minY + extent.height * 0.82)
-            grad.radius0 = 0
-            grad.radius1 = Float(max(extent.width, extent.height) * 0.75)
-            grad.color0 = CIColor(red: 1.0, green: 0.42, blue: 0.12, alpha: CGFloat(s.lightLeak))
-            grad.color1 = CIColor(red: 1.0, green: 0.2, blue: 0.1, alpha: 0)
-            if let leak = grad.outputImage?.cropped(to: extent) {
-                let screen = CIFilter.screenBlendMode()
-                screen.inputImage = leak
-                screen.backgroundImage = img
-                img = screen.outputImage ?? img
-            }
-        }
+        // 3. Light leak and film burn (random variant per photo)
+        if s.lightLeak > 0.001 { img = lightLeak(img, amount: CGFloat(s.lightLeak), seed: effectSeed, extent: extent) }
+        if s.filmBurn > 0.001 { img = filmBurn(img, amount: CGFloat(s.filmBurn), seed: effectSeed, extent: extent) }
 
-        // --- From here on, work in perceptual (sRGB gamma) space, so tone,
-        // halation and grain behave like they do in an editor.
+        // --- Perceptual (sRGB gamma) space from here on.
         let toGamma = CIFilter.linearToSRGBToneCurve()
         toGamma.inputImage = img
         img = toGamma.outputImage ?? img
@@ -80,30 +68,18 @@ enum FilmPipeline {
             img = f.outputImage ?? img
         }
 
-        // 5. Fade (lifted blacks)
-        if s.fade > 0.001 {
-            let a = CGFloat(s.fade) * 0.14
-            img = matrix(img, r: (1 - a, 0, 0), g: (0, 1 - a, 0), b: (0, 0, 1 - a), bias: (a, a, a * 0.92))
+        // 5. Glows: bloom (soft white glow on highlights) and halation (red glow around them)
+        if s.bloom > 0.001 {
+            img = glow(img, threshold: 0.65, amount: CGFloat(s.bloom) * 0.8, tint: CIVector(x: 1.0, y: 0.94, z: 0.86),
+                       keepOff: 0, sigmas: (10, 34), unit: unit, extent: extent)
         }
-
-        // 6. Halation: red-orange glow around (not on) the brightest highlights.
         if s.halation > 0.001 {
-            img = halation(img, amount: CGFloat(s.halation), unit: unit, extent: extent)
+            img = glow(img, threshold: 0.8, amount: CGFloat(s.halation) * 0.9, tint: CIVector(x: 1.0, y: 0.32, z: 0.10),
+                       keepOff: 1, sigmas: (6, 22), unit: unit, extent: extent)
         }
 
-        // 7. Vignette
-        if s.vignette > 0.001 {
-            let f = CIFilter.vignette()
-            f.inputImage = img
-            f.intensity = Float(s.vignette)
-            f.radius = 1.8
-            img = f.outputImage ?? img
-        }
-
-        // 8. Film grain from pre-rendered film-grain textures.
-        if s.grain > 0.001 {
-            img = grain(img, settings: s, unit: unit, seed: grainSeed, extent: extent)
-        }
+        // 6. Fade, vignette, grain, scratches, dust in one kernel pass
+        img = finish(img, settings: s, unit: unit, grainSeed: grainSeed, effectSeed: effectSeed, extent: extent)
 
         let toLinear = CIFilter.sRGBToneCurveToLinear()
         toLinear.inputImage = img
@@ -112,52 +88,102 @@ enum FilmPipeline {
         return img.cropped(to: extent)
     }
 
-    // MARK: - Helpers
+    // MARK: - Effects
 
-    private static func matrix(_ image: CIImage,
-                               r: (CGFloat, CGFloat, CGFloat), g: (CGFloat, CGFloat, CGFloat),
-                               b: (CGFloat, CGFloat, CGFloat), bias: (CGFloat, CGFloat, CGFloat)) -> CIImage {
-        let f = CIFilter.colorMatrix()
-        f.inputImage = image
-        f.rVector = CIVector(x: r.0, y: r.1, z: r.2, w: 0)
-        f.gVector = CIVector(x: g.0, y: g.1, z: g.2, w: 0)
-        f.bVector = CIVector(x: b.0, y: b.1, z: b.2, w: 0)
-        f.aVector = CIVector(x: 0, y: 0, z: 0, w: 1)
-        f.biasVector = CIVector(x: bias.0, y: bias.1, z: bias.2, w: 0)
-        return f.outputImage ?? image
+    private static func finish(_ img: CIImage, settings s: FilmSettings, unit: CGFloat,
+                               grainSeed: CGFloat, effectSeed: Int, extent: CGRect) -> CIImage {
+        let any = s.fade > 0.001 || s.vignette > 0.001 || s.grain > 0.001 || s.dust > 0.001 || s.scratches > 0.001
+        guard any, let kernel = FilmKernels.finish else { return img }
+
+        let gray = CIImage(color: CIColor(red: 0.5, green: 0.5, blue: 0.5)).cropped(to: extent)
+        let black = CIImage(color: CIColor(red: 0, green: 0, blue: 0)).cropped(to: extent)
+
+        var grainImg = gray
+        if s.grain > 0.001, let tex = GrainTextures.texture(s.grainType) {
+            let scale = max(0.35, unit * CGFloat(s.grainSize))
+            let tile = CIFilter.affineTile()
+            tile.inputImage = tex
+            tile.transform = CGAffineTransform(scaleX: scale, y: scale)
+            if let tiled = tile.outputImage {
+                let period = 1024 * scale
+                let ox = (grainSeed * 37).truncatingRemainder(dividingBy: period)
+                let oy = (grainSeed * 61).truncatingRemainder(dividingBy: period)
+                grainImg = tiled.transformed(by: CGAffineTransform(translationX: extent.minX - ox, y: extent.minY - oy))
+                    .cropped(to: extent)
+            }
+        }
+        let dustImg = s.dust > 0.001 ? (EffectTextures.fit("dust", to: extent, seed: effectSeed) ?? black) : black
+        let scratchImg = s.scratches > 0.001 ? (EffectTextures.fit("scratches", to: extent, seed: effectSeed) ?? gray) : gray
+
+        let g = CIVector(x: CGFloat(s.grain * 0.085 / 0.157), y: CGFloat(min(max(s.grainColor, 0), 1)),
+                         z: CGFloat(s.dust), w: CGFloat(s.scratches))
+        let v = CIVector(x: CGFloat(s.vignette), y: CGFloat(s.fade), z: extent.midX, w: extent.midY)
+        let half = CIVector(x: extent.width / 2, y: extent.height / 2)
+        return kernel.apply(extent: extent, arguments: [img, grainImg, dustImg, scratchImg, g, v, half]) ?? img
     }
 
-    private static func luma(_ image: CIImage, scale k: CGFloat = 1, bias c: CGFloat = 0) -> CIImage {
-        let lr = 0.2126 * k, lg = 0.7152 * k, lb = 0.0722 * k
-        return matrix(image, r: (lr, lg, lb), g: (lr, lg, lb), b: (lr, lg, lb), bias: (c, c, c))
+    /// Highlight mask → blurred at quarter resolution (fast) → tinted screen glow.
+    private static func glow(_ img: CIImage, threshold: Float, amount: CGFloat, tint: CIVector, keepOff: Float,
+                             sigmas: (CGFloat, CGFloat), unit: CGFloat, extent: CGRect) -> CIImage {
+        guard let maskK = FilmKernels.highlightMask, let glowK = FilmKernels.glow,
+              let mask = maskK.apply(extent: extent, arguments: [img, threshold]) else { return img }
+        let q: CGFloat = 0.25
+        let small4 = mask.transformed(by: CGAffineTransform(scaleX: q, y: q))
+        func blurred(_ sigma: CGFloat) -> CIImage {
+            small4.clampedToExtent()
+                .applyingGaussianBlur(sigma: Double(max(0.5, sigma * unit * q)))
+                .transformed(by: CGAffineTransform(scaleX: 1 / q, y: 1 / q))
+                .cropped(to: extent)
+        }
+        let a = blurred(sigmas.0), b = blurred(sigmas.1)
+        return glowK.apply(extent: extent, arguments: [img, mask, a, b, Float(amount), tint, keepOff]) ?? img
     }
 
-    /// Halation via kernels: highlight mask → two blurs → tinted screen glow.
-    private static func halation(_ img: CIImage, amount: CGFloat, unit: CGFloat, extent: CGRect) -> CIImage {
-        guard let maskK = FilmKernels.highlightMask, let halK = FilmKernels.halation,
-              let mask = maskK.apply(extent: extent, arguments: [img]) else { return img }
-        let small = mask.clampedToExtent().applyingGaussianBlur(sigma: Double(6 * unit)).cropped(to: extent)
-        let large = mask.clampedToExtent().applyingGaussianBlur(sigma: Double(22 * unit)).cropped(to: extent)
-        return halK.apply(extent: extent, arguments: [img, mask, small, large, Float(amount * 0.9)]) ?? img
+    /// Four light-leak variants (corner + colour), chosen by the seed.
+    private static func lightLeak(_ img: CIImage, amount: CGFloat, seed: Int, extent: CGRect) -> CIImage {
+        let variants: [(CGPoint, CIColor)] = [
+            (CGPoint(x: 1.0, y: 0.82), CIColor(red: 1.0, green: 0.42, blue: 0.12)),
+            (CGPoint(x: 0.0, y: 0.9), CIColor(red: 1.0, green: 0.28, blue: 0.10)),
+            (CGPoint(x: 1.0, y: 0.35), CIColor(red: 1.0, green: 0.30, blue: 0.35)),
+            (CGPoint(x: 0.05, y: 0.12), CIColor(red: 1.0, green: 0.62, blue: 0.20)),
+        ]
+        let v = variants[abs(seed) % variants.count]
+        let grad = CIFilter.radialGradient()
+        grad.center = CGPoint(x: extent.minX + extent.width * v.0.x, y: extent.minY + extent.height * v.0.y)
+        grad.radius0 = 0
+        grad.radius1 = Float(max(extent.width, extent.height) * 0.75)
+        grad.color0 = CIColor(red: v.1.red, green: v.1.green, blue: v.1.blue, alpha: amount)
+        grad.color1 = CIColor(red: v.1.red, green: v.1.green * 0.5, blue: v.1.blue * 0.5, alpha: 0)
+        guard let leak = grad.outputImage?.cropped(to: extent) else { return img }
+        let screen = CIFilter.screenBlendMode()
+        screen.inputImage = leak
+        screen.backgroundImage = img
+        return screen.outputImage ?? img
     }
 
-    /// Grain via kernel from tiled film-grain textures (luminance-weighted, additive).
-    private static func grain(_ img: CIImage, settings s: FilmSettings, unit: CGFloat, seed: CGFloat, extent: CGRect) -> CIImage {
-        guard let kernel = FilmKernels.grain, let tex = GrainTextures.texture(s.grainType) else { return img }
-        let scale = max(0.35, unit * CGFloat(s.grainSize))
-        let tile = CIFilter.affineTile()
-        tile.inputImage = tex
-        tile.transform = CGAffineTransform(scaleX: scale, y: scale)
-        guard let tiled = tile.outputImage else { return img }
-        let period = 1024 * scale
-        let ox = (seed * 37).truncatingRemainder(dividingBy: period)
-        let oy = (seed * 61).truncatingRemainder(dividingBy: period)
-        let placed = tiled.transformed(by: CGAffineTransform(translationX: extent.minX - ox, y: extent.minY - oy))
-            .cropped(to: extent)
-        // Texture std is 0.157 around 0.5 → amount 1 gives ±0.085 per std in midtones.
-        let amount = Float(s.grain * 0.085 / 0.157)
-        let colorMix = Float(min(max(s.grainColor, 0), 1))
-        return kernel.apply(extent: extent, arguments: [img, placed, amount, colorMix]) ?? img
+    /// Film burn: a hot orange-red glow eating in from the left or right edge.
+    private static func filmBurn(_ img: CIImage, amount: CGFloat, seed: Int, extent: CGRect) -> CIImage {
+        let left = (abs(seed) / 4) % 2 == 0
+        let x = left ? extent.minX - extent.width * 0.08 : extent.maxX + extent.width * 0.08
+        var out = img
+        let blobs: [(CGFloat, CGFloat, CIColor)] = [
+            (0.35, 0.55, CIColor(red: 1.0, green: 0.55, blue: 0.15)),
+            (0.70, 0.35, CIColor(red: 1.0, green: 0.22, blue: 0.05)),
+        ]
+        for (yy, r, color) in blobs {
+            let grad = CIFilter.radialGradient()
+            grad.center = CGPoint(x: x, y: extent.minY + extent.height * yy)
+            grad.radius0 = Float(extent.width * 0.05)
+            grad.radius1 = Float(max(extent.width, extent.height) * r)
+            grad.color0 = CIColor(red: color.red, green: color.green, blue: color.blue, alpha: amount)
+            grad.color1 = CIColor(red: color.red, green: color.green, blue: color.blue, alpha: 0)
+            guard let burn = grad.outputImage?.cropped(to: extent) else { continue }
+            let screen = CIFilter.screenBlendMode()
+            screen.inputImage = burn
+            screen.backgroundImage = out
+            out = screen.outputImage ?? out
+        }
+        return out
     }
 }
 
@@ -173,9 +199,10 @@ enum FilmKernels {
         return try? CIColorKernel(functionName: name, fromMetalLibraryData: lib)
     }
 
-    static let grain = load("serene_grain")
-    static let halation = load("serene_halation")
+    static let finish = load("serene_finish")
+    static let glow = load("serene_glow")
     static let highlightMask = load("serene_highlight_mask")
+    static let double = load("serene_double")
 }
 
 /// Bundled film-grain textures (tileable, see tools/make_grain.py).
@@ -207,5 +234,33 @@ enum GrainTextures {
         let t = img.transformed(by: CGAffineTransform(translationX: -img.extent.minX, y: -img.extent.minY))
         cache[type] = t
         return t
+    }
+}
+
+/// Full-frame dust / scratch textures, stretched over the image and flipped by seed.
+enum EffectTextures {
+    private static var cache: [String: CIImage] = [:]
+    private static let lock = NSLock()
+
+    private static func texture(_ name: String) -> CIImage? {
+        lock.lock(); defer { lock.unlock() }
+        if let t = cache[name] { return t }
+        guard let url = Bundle.main.url(forResource: name, withExtension: "png", subdirectory: "Effects")
+                ?? Bundle.main.url(forResource: name, withExtension: "png"),
+              let img = CIImage(contentsOf: url, options: [.colorSpace: NSNull()]) else { return nil }
+        let t = img.transformed(by: CGAffineTransform(translationX: -img.extent.minX, y: -img.extent.minY))
+        cache[name] = t
+        return t
+    }
+
+    static func fit(_ name: String, to extent: CGRect, seed: Int) -> CIImage? {
+        guard let t = texture(name) else { return nil }
+        let w = t.extent.width, h = t.extent.height
+        let fx: CGFloat = (abs(seed) % 2 == 0) ? 1 : -1
+        let fy: CGFloat = ((abs(seed) / 2) % 2 == 0) ? 1 : -1
+        var tr = CGAffineTransform(translationX: -w / 2, y: -h / 2)
+        tr = tr.concatenating(CGAffineTransform(scaleX: fx * extent.width / w, y: fy * extent.height / h))
+        tr = tr.concatenating(CGAffineTransform(translationX: extent.midX, y: extent.midY))
+        return t.transformed(by: tr).cropped(to: extent)
     }
 }
