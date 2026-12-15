@@ -65,12 +65,19 @@ final class PhotoLibrary {
     func albumAssets() -> [PHAsset] {
         guard let album = album() else { return [] }
         let opts = PHFetchOptions()
-        opts.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
+        // Oldest first, newest at the bottom (like Dazz).
+        opts.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: true)]
         let result = PHAsset.fetchAssets(in: album, options: opts)
         var out: [PHAsset] = []
         out.reserveCapacity(result.count)
         result.enumerateObjects { a, _, _ in out.append(a) }
         return out
+    }
+
+    func setFavorite(_ asset: PHAsset, _ on: Bool, completion: @escaping (Bool) -> Void) {
+        PHPhotoLibrary.shared().performChanges({
+            PHAssetChangeRequest(for: asset).isFavorite = on
+        }, completionHandler: { ok, _ in completion(ok) })
     }
 
     // MARK: Saving

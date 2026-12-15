@@ -1,6 +1,7 @@
 import SwiftUI
 import Photos
 import CoreImage
+import Vision
 
 enum EditSource {
     /// A photo already in the library (re-edit in place).
@@ -18,14 +19,21 @@ final class EditorModel: ObservableObject {
     @Published var error: String?
     @Published var hasOriginal = false
     @Published var activePresetID: String?
+    /// The photo without the look (same framing), for hold-to-compare.
+    @Published var before: UIImage?
+    // Geometry (Crop tab)
+    @Published var aspect: Double? { didSet { schedule() } }
+    @Published var quarterTurns = 0 { didSet { schedule() } }
+    @Published var straighten: Double = 0 { didSet { schedule() } }
+    @Published var detecting = false
 
     private var input: PHContentEditingInput?
     private var importedData: (Data, String)?
     private var base: CIImage?
     private var proxy: CIImage?
     private var stamp: String?
-    private var aspect: Double?
     private var zoom: Double?
+    private var seed: Int?
     private let context = CIContext(options: [.cacheIntermediates: false])
     private let queue = DispatchQueue(label: "serene.editor", qos: .userInitiated)
     private var rendering = false
@@ -68,6 +76,9 @@ final class EditorModel: ObservableObject {
             self.stamp = recipe?.stamp
             self.aspect = recipe?.aspect
             self.zoom = recipe?.zoom
+            self.seed = recipe?.seed ?? Int.random(in: 0..<1000)
+            self.quarterTurns = recipe?.quarterTurns ?? 0
+            self.straighten = recipe?.straighten ?? 0
             if let recipe {
                 self.look = FilmLook.find(recipe.lookID)
                 self.settings = recipe.settings
@@ -80,7 +91,49 @@ final class EditorModel: ObservableObject {
         }
     }
 
-    var recipe: FilmRecipe { FilmRecipe(lookID: look.id, settings: settings, stamp: stamp, aspect: aspect, zoom: zoom) }
+    var recipe: FilmRecipe {
+        FilmRecipe(lookID: look.id, settings: settings, stamp: stamp, aspect: aspect, zoom: zoom, seed: seed,
+                   quarterTurns: quarterTurns == 0 ? nil : quarterTurns,
+                   straighten: abs(straighten) < 0.05 ? nil : straighten)
+    }
+
+    /// The photo being edited, small, for "create look from photo".
+    var referenceImage: CIImage? { proxy }
+
+    func rotate() {
+        quarterTurns = (quarterTurns + 1) % 4
+        if let a = aspect { aspect = 1 / a }
+    }
+
+    func resetGeometry() {
+        quarterTurns = 0
+        straighten = 0
+    }
+
+    /// Finds the horizon (like Photos' auto straighten) and levels it.
+    func autoStraighten() {
+        guard let proxy, !detecting else { return }
+        detecting = true
+        var r = recipe
+        r.straighten = nil
+        r.zoom = nil
+        r.aspect = nil
+        let img = RecipeRenderer.geometry(proxy, recipe: r)
+        queue.async {
+            let request = VNDetectHorizonRequest()
+            try? VNImageRequestHandler(ciImage: img, options: [:]).perform([request])
+            let angle = request.results?.first.map { Double($0.angle) * 180 / .pi }
+            DispatchQueue.main.async {
+                self.detecting = false
+                if let angle, abs(angle) > 0.1, abs(angle) <= 15 {
+                    self.straighten = (angle * 10).rounded() / 10
+                } else {
+                    self.error = L("No horizon found")
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) { self.error = nil }
+                }
+            }
+        }
+    }
 
     func select(_ l: FilmLook) {
         look = l
@@ -104,8 +157,11 @@ final class EditorModel: ObservableObject {
         queue.async {
             let out = RecipeRenderer.render(proxy, recipe: recipe, seed: 0)
             let cg = self.context.createCGImage(out, from: out.extent)
+            let plain = RecipeRenderer.framing(proxy, recipe: recipe)
+            let cgBefore = self.context.createCGImage(plain, from: plain.extent)
             DispatchQueue.main.async {
                 if let cg { self.preview = UIImage(cgImage: cg) }
+                if let cgBefore { self.before = UIImage(cgImage: cgBefore) }
                 self.rendering = false
                 if self.dirty { self.dirty = false; self.schedule() }
             }
@@ -154,8 +210,10 @@ struct EditorView: View {
 
     @Environment(\.dismiss) private var dismiss
     @StateObject private var model = EditorModel()
-    @State private var showAdjust = false
+    @State private var tab: EditorTab = .look
     @State private var showOriginal = false
+
+    enum EditorTab: Hashable { case look, adjust, crop }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -179,8 +237,17 @@ struct EditorView: View {
 
             ZStack {
                 if let img = model.preview {
-                    Image(uiImage: img).resizable().scaledToFit()
-                        .opacity(showOriginal ? 0 : 1)
+                    Image(uiImage: showOriginal ? (model.before ?? img) : img).resizable().scaledToFit()
+                    if showOriginal {
+                        VStack {
+                            Text(L("Original"))
+                                .font(.system(size: 11, weight: .bold))
+                                .padding(.horizontal, 8).padding(.vertical, 4)
+                                .background(Capsule().fill(.black.opacity(0.55)))
+                                .padding(.top, 10)
+                            Spacer()
+                        }
+                    }
                 } else if model.loading {
                     ProgressView()
                 }
@@ -190,24 +257,95 @@ struct EditorView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .contentShape(Rectangle())
+            .onLongPressGesture(minimumDuration: 60, maximumDistance: 40, pressing: { down in
+                if down { UISelectionFeedbackGenerator().selectionChanged() }
+                showOriginal = down
+            }, perform: {})
 
-            if showAdjust {
+            switch tab {
+            case .adjust:
                 AdjustPanel(settings: $model.settings, lookID: model.look.id, onReset: model.reset)
-            } else {
+            case .crop:
+                CropPanel(model: model)
+            case .look:
                 LookPicker(selectedID: model.look.id, activePresetID: model.activePresetID,
-                           onSelect: { model.select($0) }, onSelectPreset: { model.apply($0) })
+                           onSelect: { model.select($0) }, onSelectPreset: { model.apply($0) },
+                           referenceSource: { model.referenceImage })
             }
 
-            Picker("", selection: $showAdjust) {
-                Text(L("Look")).tag(false)
-                Text(L("Adjust")).tag(true)
+            Picker("", selection: $tab) {
+                Text(L("Look")).tag(EditorTab.look)
+                Text(L("Adjust")).tag(EditorTab.adjust)
+                Text(L("Crop")).tag(EditorTab.crop)
             }
             .pickerStyle(.segmented)
-            .padding(.horizontal, 60)
+            .padding(.horizontal, 40)
             .padding(.vertical, 12)
         }
         .background(Color.black.ignoresSafeArea())
         .foregroundStyle(.white)
         .onAppear { model.load(source) }
+    }
+}
+
+/// Crop tab: ratio, rotate 90°, straighten (manual or automatic).
+struct CropPanel: View {
+    @ObservedObject var model: EditorModel
+
+    private let ratios: [(String, Double?)] = [
+        ("Original", nil), ("1:1", 1), ("4:5", 4.0 / 5), ("3:4", 3.0 / 4), ("2:3", 2.0 / 3),
+        ("9:16", 9.0 / 16), ("4:3", 4.0 / 3), ("3:2", 3.0 / 2), ("16:9", 16.0 / 9)
+    ]
+
+    var body: some View {
+        VStack(spacing: 14) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(ratios, id: \.0) { r in
+                        let on = matches(r.1)
+                        Button { model.aspect = r.1 } label: {
+                            Text(r.1 == nil ? L("Original") : r.0)
+                                .font(.system(size: 13, weight: .semibold))
+                                .padding(.horizontal, 12).frame(height: 32)
+                                .foregroundStyle(on ? Color.black : .white)
+                                .background(Capsule().fill(on ? Color.yellow : Color.white.opacity(0.1)))
+                        }
+                    }
+                }
+                .padding(.horizontal, 16)
+            }
+
+            HStack(spacing: 12) {
+                Text(String(format: "%+.1f°", model.straighten))
+                    .font(.system(size: 13, weight: .semibold).monospacedDigit())
+                    .frame(width: 54)
+                Slider(value: $model.straighten, in: -15...15, step: 0.1)
+                    .tint(.yellow)
+            }
+            .padding(.horizontal, 20)
+
+            HStack(spacing: 10) {
+                tool(L("Rotate"), "rotate.left") { model.rotate() }
+                tool(L("Auto"), model.detecting ? "hourglass" : "wand.and.stars") { model.autoStraighten() }
+                tool(L("Reset"), "arrow.uturn.backward") { model.resetGeometry(); model.aspect = nil }
+            }
+            .padding(.horizontal, 16)
+        }
+        .padding(.vertical, 10)
+        .frame(height: 170)
+    }
+
+    private func matches(_ a: Double?) -> Bool {
+        guard let a, let cur = model.aspect else { return a == nil && model.aspect == nil }
+        return abs(a - cur) < 0.005
+    }
+
+    private func tool(_ title: String, _ icon: String, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: icon)
+                .font(.system(size: 13, weight: .semibold))
+                .frame(maxWidth: .infinity, minHeight: 36)
+                .background(RoundedRectangle(cornerRadius: 10).fill(Color.white.opacity(0.1)))
+        }
     }
 }

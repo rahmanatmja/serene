@@ -14,6 +14,14 @@ enum RecipeRenderer {
         return out
     }
 
+    /// Same framing as `render` (geometry, zoom, crop) without the look: the "before" image.
+    static func framing(_ base: CIImage, recipe: FilmRecipe) -> CIImage {
+        var img = geometry(normalized(base), recipe: recipe)
+        if let z = recipe.zoom, z > 1.001 { img = zoomCrop(img, factor: z) }
+        if let a = recipe.aspect { img = crop(img, aspect: a) }
+        return img
+    }
+
     /// Editor geometry: quarter turns, then straighten (rotate + crop to fill).
     static func geometry(_ img: CIImage, recipe: FilmRecipe) -> CIImage {
         var out = img

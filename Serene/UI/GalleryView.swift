@@ -14,18 +14,48 @@ struct ImportedPhoto: Identifiable {
     let uti: String
 }
 
+enum GalleryFilter: String, CaseIterable, Identifiable {
+    case all = "All", favorites = "Favorites", videos = "Videos"
+    var id: String { rawValue }
+}
+
 final class GalleryModel: ObservableObject {
-    @Published var items: [AssetItem] = []
+    @Published private(set) var all: [AssetItem] = []
+    @Published var filter: GalleryFilter = .all
     @Published var denied = false
     @Published var loaded = false
+    @Published private(set) var favorites: Set<String> = []
+
+    var items: [AssetItem] {
+        switch filter {
+        case .all: return all
+        case .favorites: return all.filter { favorites.contains($0.id) }
+        case .videos: return all.filter { $0.asset.mediaType == .video }
+        }
+    }
 
     func load() {
         PhotoLibrary.shared.authorize { ok in
             let assets = ok ? PhotoLibrary.shared.albumAssets() : []
             DispatchQueue.main.async {
                 self.denied = !ok
-                self.items = assets.map(AssetItem.init)
+                self.all = assets.map(AssetItem.init)
+                self.favorites = Set(assets.filter(\.isFavorite).map(\.localIdentifier))
                 self.loaded = true
+            }
+        }
+    }
+
+    func isFavorite(_ item: AssetItem) -> Bool { favorites.contains(item.id) }
+
+    func toggleFavorite(_ item: AssetItem) {
+        let on = !favorites.contains(item.id)
+        if on { favorites.insert(item.id) } else { favorites.remove(item.id) }
+        PhotoLibrary.shared.setFavorite(item.asset, on) { ok in
+            if !ok {
+                DispatchQueue.main.async {
+                    if on { self.favorites.remove(item.id) } else { self.favorites.insert(item.id) }
+                }
             }
         }
     }
@@ -51,10 +81,11 @@ struct GalleryView: View {
                         Text(L("Open Settings > Serene > Photos and choose Full Access."))
                             .font(.footnote).foregroundStyle(.secondary)
                     }
-                } else if model.loaded && model.items.isEmpty {
+                } else if model.loaded && model.all.isEmpty {
                     Text(L("No photos yet. Go take one!"))
                         .foregroundStyle(.secondary)
                 } else {
+                    ScrollViewReader { proxy in
                     ScrollView {
                         LazyVGrid(columns: columns, spacing: 2) {
                             ForEach(model.items) { item in
@@ -62,6 +93,15 @@ struct GalleryView: View {
                                     .aspectRatio(1, contentMode: .fit)
                                     .overlay { AssetImage(asset: item.asset, size: CGSize(width: 360, height: 360), fill: true) }
                                     .clipped()
+                                    .overlay(alignment: .bottomLeading) {
+                                        if model.isFavorite(item) {
+                                            Image(systemName: "heart.fill")
+                                                .font(.system(size: 10))
+                                                .foregroundStyle(.white)
+                                                .padding(5)
+                                                .shadow(radius: 2)
+                                        }
+                                    }
                                     .overlay(alignment: .bottomTrailing) {
                                         if item.asset.mediaType == .video {
                                             HStack(spacing: 3) {
@@ -75,9 +115,26 @@ struct GalleryView: View {
                                     }
                                     .contentShape(Rectangle())
                                     .onTapGesture { viewing = item }
+                                    .id(item.id)
                             }
                         }
+                        Color.clear.frame(height: 1).id("bottom")
                     }
+                    .defaultScrollAnchor(.bottom)
+                    .onChange(of: model.items.count) { _, _ in proxy.scrollTo("bottom", anchor: .bottom) }
+                    .onChange(of: model.filter) { _, _ in proxy.scrollTo("bottom", anchor: .bottom) }
+                    }
+                }
+            }
+            .safeAreaInset(edge: .bottom) {
+                if !model.denied && !model.all.isEmpty {
+                    Picker("", selection: $model.filter) {
+                        ForEach(GalleryFilter.allCases) { f in Text(L(f.rawValue)).tag(f) }
+                    }
+                    .pickerStyle(.segmented)
+                    .padding(.horizontal, 50)
+                    .padding(.vertical, 10)
+                    .background(.ultraThinMaterial)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -115,7 +172,7 @@ struct GalleryView: View {
             }
         }
         .fullScreenCover(item: $viewing) { item in
-            PhotoViewer(items: model.items, start: item) { model.load() }
+            PhotoViewer(items: model.items, start: item, gallery: model) { model.load() }
         }
         .fullScreenCover(item: $importing) { photo in
             EditorView(source: .imported(photo.data, uti: photo.uti)) { model.load() }
@@ -193,6 +250,7 @@ struct AssetImage: View {
 struct PhotoViewer: View {
     let items: [AssetItem]
     let start: AssetItem
+    @ObservedObject var gallery: GalleryModel
     var onChanged: () -> Void
 
     @Environment(\.dismiss) private var dismiss
@@ -215,8 +273,7 @@ struct PhotoViewer: View {
                         if item.asset.mediaType == .video {
                             AssetVideo(asset: item.asset)
                         } else {
-                            AssetImage(asset: item.asset, size: CGSize(width: 2400, height: 2400),
-                                       version: versions[item.id] ?? 0)
+                            ZoomableAsset(asset: item.asset, version: versions[item.id] ?? 0)
                         }
                     }
                     .tag(item.id)
@@ -259,6 +316,12 @@ struct PhotoViewer: View {
                 HStack {
                     Button(action: share) { Image(systemName: "square.and.arrow.up") }
                     Spacer()
+                    if let item = current {
+                        Button { gallery.toggleFavorite(item) } label: {
+                            Image(systemName: gallery.isFavorite(item) ? "heart.fill" : "heart")
+                        }
+                        Spacer()
+                    }
                     if current?.asset.mediaType == .image {
                         Button { editing = current } label: {
                             Label(L("Edit"), systemImage: "slider.horizontal.3").labelStyle(.titleAndIcon)
@@ -369,4 +432,159 @@ struct ShareSheet: UIViewControllerRepresentable {
         UIActivityViewController(activityItems: items, applicationActivities: nil)
     }
     func updateUIViewController(_ vc: UIActivityViewController, context: Context) {}
+}
+
+/// Photo in the viewer: pinch / double-tap zoom and pan (UIScrollView), hold to see the original.
+struct ZoomableAsset: View {
+    let asset: PHAsset
+    var version: Int = 0
+    @State private var image: UIImage?
+    @State private var original: UIImage?
+    @State private var showOriginal = false
+
+    var body: some View {
+        ZStack(alignment: .top) {
+            ZoomableImage(image: showOriginal ? (original ?? image) : image) { down in
+                showOriginal = down
+                if down {
+                    UISelectionFeedbackGenerator().selectionChanged()
+                    if original == nil { loadOriginal() }
+                }
+            }
+            if image == nil { ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity) }
+            if showOriginal {
+                Text(L("Original"))
+                    .font(.system(size: 11, weight: .bold))
+                    .padding(.horizontal, 8).padding(.vertical, 4)
+                    .background(Capsule().fill(.black.opacity(0.55)))
+                    .padding(.top, 60)
+            }
+        }
+        .onAppear(perform: load)
+        .onChange(of: version) { _, _ in original = nil; load() }
+    }
+
+    private func request(_ v: PHImageRequestOptionsVersion, _ done: @escaping (UIImage) -> Void) {
+        let o = PHImageRequestOptions()
+        o.deliveryMode = .opportunistic
+        o.isNetworkAccessAllowed = true
+        o.version = v
+        PHImageManager.default().requestImage(for: asset, targetSize: CGSize(width: 3000, height: 3000),
+                                              contentMode: .aspectFit, options: o) { img, _ in
+            if let img { done(img) }
+        }
+    }
+
+    private func load() { request(.current) { image = $0 } }
+    private func loadOriginal() { request(.original) { original = $0 } }
+}
+
+struct ZoomableImage: UIViewRepresentable {
+    let image: UIImage?
+    var onHold: (Bool) -> Void = { _ in }
+
+    func makeCoordinator() -> Coordinator { Coordinator(onHold: onHold) }
+
+    final class LayoutScrollView: UIScrollView {
+        var onLayout: (() -> Void)?
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            onLayout?()
+        }
+    }
+
+    func makeUIView(context: Context) -> LayoutScrollView {
+        let sv = LayoutScrollView()
+        sv.onLayout = { [weak coordinator = context.coordinator] in coordinator?.layoutIfResized() }
+        sv.delegate = context.coordinator
+        sv.minimumZoomScale = 1
+        sv.maximumZoomScale = 6
+        sv.showsHorizontalScrollIndicator = false
+        sv.showsVerticalScrollIndicator = false
+        sv.contentInsetAdjustmentBehavior = .never
+        sv.bouncesZoom = true
+        sv.backgroundColor = .clear
+        let iv = UIImageView()
+        iv.contentMode = .scaleAspectFit
+        iv.isUserInteractionEnabled = true
+        sv.addSubview(iv)
+        context.coordinator.imageView = iv
+        context.coordinator.scrollView = sv
+
+        let dbl = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.doubleTap(_:)))
+        dbl.numberOfTapsRequired = 2
+        sv.addGestureRecognizer(dbl)
+        let hold = UILongPressGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.hold(_:)))
+        hold.minimumPressDuration = 0.3
+        sv.addGestureRecognizer(hold)
+        return sv
+    }
+
+    func updateUIView(_ sv: LayoutScrollView, context: Context) {
+        context.coordinator.onHold = onHold
+        guard let iv = context.coordinator.imageView else { return }
+        if iv.image !== image {
+            iv.image = image
+            context.coordinator.layout()
+        }
+    }
+
+    final class Coordinator: NSObject, UIScrollViewDelegate {
+        weak var imageView: UIImageView?
+        weak var scrollView: UIScrollView?
+        var onHold: (Bool) -> Void
+        private var lastSize: CGSize = .zero
+
+        init(onHold: @escaping (Bool) -> Void) { self.onHold = onHold }
+
+        func layout() {
+            guard let sv = scrollView, let iv = imageView else { return }
+            let size = sv.bounds.size
+            guard size.width > 0 else {
+                DispatchQueue.main.async { self.layout() }
+                return
+            }
+            if sv.zoomScale == 1 || size != lastSize {
+                sv.zoomScale = 1
+                iv.frame = CGRect(origin: .zero, size: size)
+                sv.contentSize = size
+                lastSize = size
+            }
+        }
+
+        func layoutIfResized() {
+            guard let sv = scrollView, sv.bounds.size != lastSize else { return }
+            layout()
+        }
+
+        func viewForZooming(in scrollView: UIScrollView) -> UIView? { imageView }
+
+        func scrollViewDidZoom(_ sv: UIScrollView) {
+            // Keep the photo centred while zooming out.
+            guard let iv = imageView else { return }
+            let dx = max(0, (sv.bounds.width - sv.contentSize.width) / 2)
+            let dy = max(0, (sv.bounds.height - sv.contentSize.height) / 2)
+            iv.center = CGPoint(x: sv.contentSize.width / 2 + dx, y: sv.contentSize.height / 2 + dy)
+        }
+
+        @objc func doubleTap(_ g: UITapGestureRecognizer) {
+            guard let sv = scrollView, let iv = imageView else { return }
+            if sv.zoomScale > 1.01 {
+                sv.setZoomScale(1, animated: true)
+            } else {
+                let p = g.location(in: iv)
+                let s: CGFloat = 2.5
+                let w = sv.bounds.width / s, h = sv.bounds.height / s
+                sv.zoom(to: CGRect(x: p.x - w / 2, y: p.y - h / 2, width: w, height: h), animated: true)
+            }
+        }
+
+        @objc func hold(_ g: UILongPressGestureRecognizer) {
+            switch g.state {
+            case .began: onHold(true)
+            case .ended, .cancelled, .failed: onHold(false)
+            default: break
+            }
+        }
+    }
 }
