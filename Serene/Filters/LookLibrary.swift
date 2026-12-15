@@ -62,34 +62,45 @@ final class LookLibrary: ObservableObject {
 
     /// Copies .cube files picked from Files into the app. Returns (imported, rejected names).
     @discardableResult
-    func importFiles(_ urls: [URL]) -> (Int, [String]) {
-        var ok = 0
-        var rejected: [String] = []
+    func importFiles(_ urls: [URL]) -> LUTImporter.ImportResult {
+        var result = LUTImporter.ImportResult()
         for src in urls {
             let scoped = src.startAccessingSecurityScopedResource()
             defer { if scoped { src.stopAccessingSecurityScopedResource() } }
-            let text = (try? String(contentsOf: src, encoding: .utf8))
-                ?? (try? String(contentsOf: src, encoding: .isoLatin1))
-            guard let text, CubeParser.parse(text) != nil else {
-                rejected.append(src.lastPathComponent); continue
+            let file = src.lastPathComponent
+            let ext = src.pathExtension.lowercased()
+            guard ["cube", "txt", ""].contains(ext) else {
+                result.failed.append((file, L("not a .cube file"))); continue
             }
-            var name = src.deletingPathExtension().lastPathComponent
+            guard let data = try? Data(contentsOf: src), !data.isEmpty else {
+                result.failed.append((file, L("could not read the file"))); continue
+            }
+            var text = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1) ?? ""
+            if text.hasPrefix("\u{FEFF}") { text.removeFirst() }
+            text = text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+            if let problem = CubeParser.problem(text) {
+                result.failed.append((file, problem)); continue
+            }
+            // Clean name: drop extension (also ".cube.txt") and any leading "uuid-" from downloads.
+            var base = src.deletingPathExtension().lastPathComponent
+            if base.lowercased().hasSuffix(".cube") { base = String(base.dropLast(5)) }
+            base = base.replacingOccurrences(of: "_", with: " ")
+            var name = base, n = 2
             var dest = folder.appendingPathComponent(name + ".cube")
-            var n = 2
             while FileManager.default.fileExists(atPath: dest.path) {
-                name = src.deletingPathExtension().lastPathComponent + " \(n)"
+                name = "\(base) \(n)"; n += 1
                 dest = folder.appendingPathComponent(name + ".cube")
-                n += 1
             }
             do {
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
                 try text.write(to: dest, atomically: true, encoding: .utf8)
-                ok += 1
+                result.added.append(name)
             } catch {
-                rejected.append(src.lastPathComponent)
+                result.failed.append((file, error.localizedDescription))
             }
         }
         reload()
-        return (ok, rejected)
+        return result
     }
 
     func delete(_ look: FilmLook) {

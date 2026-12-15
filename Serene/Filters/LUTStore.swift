@@ -56,6 +56,15 @@ final class LUTStore {
 enum CubeParser {
     /// Parses a 3D .cube file. LUTs bigger than 64 are resampled to 33;
     /// rough (banding-prone) LUTs are gently smoothed.
+    /// Why a file can't be used, or nil if it parses.
+    static func problem(_ text: String) -> String? {
+        if parse(text) != nil { return nil }
+        let upper = text.uppercased()
+        if upper.contains("LUT_1D_SIZE") { return L("1D LUT, only 3D LUTs are supported") }
+        if !upper.contains("LUT_3D_SIZE") { return L("not a .cube LUT") }
+        return L("damaged or incomplete LUT")
+    }
+
     static func parse(_ text: String) -> CubeLUT? {
         var size = 0
         var minD: [Float] = [0, 0, 0]
@@ -67,7 +76,7 @@ enum CubeParser {
         text.enumerateLines { raw, _ in
             let line = raw.trimmingCharacters(in: .whitespaces)
             if line.isEmpty || line.hasPrefix("#") { return }
-            let parts = line.split(whereSeparator: { $0 == " " || $0 == "\t" })
+            let parts = line.split(whereSeparator: { $0 == " " || $0 == "\t" || $0 == "," })
             guard let head = parts.first else { return }
             switch head.uppercased() {
             case "TITLE":

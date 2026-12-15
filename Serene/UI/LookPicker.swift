@@ -30,35 +30,45 @@ struct LookPicker: View {
     @ObservedObject private var library = LookLibrary.shared
     @ObservedObject private var store = PresetStore.shared
     @AppStorage("lookTab") private var tabRaw = Tab.serene.rawValue
-    @State private var importing = false
     @State private var message: String?
+    @State private var importAlert: String?
     @State private var referenceItem: PhotosPickerItem?
     @State private var buildingReference = false
 
     private var tab: Tab { Tab(rawValue: tabRaw) ?? .serene }
+
+    private func importLUTs() {
+        LUTImporter.shared.present { r in
+            tabRaw = Tab.imported.rawValue
+            var text: String
+            if r.failed.isEmpty {
+                text = LF("%d LUT(s) added", r.added.count)
+            } else if r.added.isEmpty, let f = r.failed.first {
+                text = f.0.isEmpty ? f.1 : "\(f.0): \(f.1)"
+            } else {
+                text = LF("%d LUT(s) added, %d failed", r.added.count, r.failed.count)
+            }
+            importAlert = text
+        }
+    }
 
     var body: some View {
         VStack(spacing: 6) {
             tabs
             strip
         }
-        .fileImporter(isPresented: $importing,
-                      allowedContentTypes: [UTType(filenameExtension: "cube") ?? .data, .data, .plainText],
-                      allowsMultipleSelection: true) { result in
-            guard case .success(let urls) = result else { return }
-            let (ok, bad) = library.importFiles(urls)
-            message = bad.isEmpty ? LF("%d LUT(s) added", ok)
-                                  : LF("%d LUT(s) added, %d failed (not a 3D .cube)", ok, bad.count)
-            tabRaw = Tab.imported.rawValue
-            DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { message = nil }
-        }
         .overlay(alignment: .top) {
             if let message {
                 Text(message).font(.caption2.weight(.medium))
                     .padding(.horizontal, 10).padding(.vertical, 5)
                     .background(.ultraThinMaterial, in: Capsule())
-                    .offset(y: -30)
+                    .offset(y: 2)
             }
+        }
+        .alert(L("Import LUT"), isPresented: Binding(get: { importAlert != nil }, set: { if !$0 { importAlert = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(importAlert ?? "")
         }
     }
 
@@ -225,7 +235,7 @@ struct LookPicker: View {
     }
 
     private var importTile: some View {
-        Button { importing = true } label: {
+        Button { importLUTs() } label: {
             VStack(spacing: 4) {
                 RoundedRectangle(cornerRadius: 10)
                     .strokeBorder(style: StrokeStyle(lineWidth: 1.5, dash: [4]))

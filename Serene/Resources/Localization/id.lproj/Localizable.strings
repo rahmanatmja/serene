@@ -139,3 +139,11 @@
 "No border" = "Tanpa bingkai";
 "Look + date" = "Look + tanggal";
 "Applying recipe %d of %d" = "Menerapkan resep %d dari %d";
+"Could not open Files" = "Tidak bisa membuka Files";
+"could not read the file" = "file tidak bisa dibaca";
+"1D LUT, only 3D LUTs are supported" = "LUT 1D, hanya LUT 3D yang didukung";
+"not a .cube LUT" = "bukan LUT .cube";
+"not a .cube file" = "bukan file .cube";
+"damaged or incomplete LUT" = "LUT rusak atau tidak lengkap";
+"%d LUT(s) added, %d failed" = "%d LUT ditambahkan, %d gagal";
+"Import LUT" = "Impor LUT";
