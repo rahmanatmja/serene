@@ -67,6 +67,20 @@ struct FilmPreview: UIViewRepresentable {
                 DispatchQueue.main.async { self.camera.histogram = bins }
             }
             if camera.peakingActive { img = PreviewAids.peaking(img) }
+            // Border preview: the photo area wrapped in its border, fitted into the viewfinder.
+            if camera.captureMode == .photo, let b = camera.border.flatMap(FilmBorder.init(rawValue:)) {
+                let rect = camera.previewPhotoRect(in: target).integral.intersection(img.extent)
+                var framed = b.apply(to: img.cropped(to: rect),
+                                     info: camera.borderInfo ? DateStamp.borderCaption(look: camera.look.name) : nil)
+                let fe = framed.extent
+                let k = min(target.width / fe.width, target.height / fe.height) * 0.96
+                framed = framed.transformed(by: CGAffineTransform(scaleX: k, y: k))
+                framed = framed.transformed(by: CGAffineTransform(
+                    translationX: (target.width - framed.extent.width) / 2 - framed.extent.minX,
+                    y: (target.height - framed.extent.height) / 2 - framed.extent.minY))
+                img = framed.composited(over: CIImage(color: CIColor(red: 0.05, green: 0.05, blue: 0.05))
+                    .cropped(to: CGRect(origin: .zero, size: target)))
+            }
             if camera.showZebra { img = PreviewAids.zebra(img, phase: CGFloat(frameNumber % 28)) }
 
             ciContext.render(img, to: drawable.texture, commandBuffer: buffer,

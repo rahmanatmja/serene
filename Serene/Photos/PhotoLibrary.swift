@@ -248,7 +248,8 @@ final class PhotoLibrary {
                     r.borderText = DateStamp.borderCaption(look: FilmLook.find(r.lookID).name, date: asset.creationDate ?? Date())
                 }
                 let img = raw.oriented(forExifOrientation: input.fullSizeImageOrientation)
-                let out = RecipeRenderer.render(img, recipe: r, seed: 0)
+                let mask = Portrait.mask(fromURL: url, orientation: input.fullSizeImageOrientation)
+                let out = RecipeRenderer.render(img, recipe: r, seed: 0, mask: mask)
                 let cs = CGColorSpace(name: CGColorSpace.displayP3) ?? CGColorSpaceCreateDeviceRGB()
                 let q = [CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String): 0.92]
                 guard let jpeg = self.renderContext.jpegRepresentation(of: out, colorSpace: cs, options: q) else {

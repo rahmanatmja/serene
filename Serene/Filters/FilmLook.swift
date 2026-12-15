@@ -20,6 +20,7 @@ struct FilmSettings: Codable, Equatable {
     var dust: Double = 0            // 0...1
     var scratches: Double = 0       // 0...1
     var filmBurn: Double = 0        // 0...1   orange burn from a frame edge
+    var portraitBlur: Double = 0    // 0...1   background blur (photos with depth only)
 }
 
 extension FilmSettings {
@@ -44,6 +45,7 @@ extension FilmSettings {
         dust = try c.decodeIfPresent(Double.self, forKey: .dust) ?? d.dust
         scratches = try c.decodeIfPresent(Double.self, forKey: .scratches) ?? d.scratches
         filmBurn = try c.decodeIfPresent(Double.self, forKey: .filmBurn) ?? d.filmBurn
+        portraitBlur = try c.decodeIfPresent(Double.self, forKey: .portraitBlur) ?? d.portraitBlur
     }
 }
 

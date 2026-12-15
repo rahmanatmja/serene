@@ -78,6 +78,17 @@ final class CameraModel: NSObject, ObservableObject {
         }
     }
     @Published private(set) var livePhotoSupported = false
+    /// Night mode: several frames merged into one cleaner photo.
+    @Published var nightMode = false
+    @Published private(set) var nightProgress: Int = 0   // frames left while capturing (0 = idle)
+    /// Portrait mode: depth / person matte saved with the photo, background blurred.
+    @Published var portraitMode: Bool = UserDefaults.standard.bool(forKey: "portraitMode") {
+        didSet {
+            CameraModel.defaults.set(portraitMode, forKey: "portraitMode")
+            sessionQueue.async { self.configureDepth(); self.configurePhotoDimensions() }
+        }
+    }
+    @Published private(set) var depthSupported = false
     /// Front camera: save photos/videos mirrored (as seen in the preview) or as others see you.
     @Published var mirrorFront: Bool = (UserDefaults.standard.object(forKey: "mirrorFront") as? Bool) ?? true {
         didSet {
@@ -103,6 +114,15 @@ final class CameraModel: NSObject, ObservableObject {
         didSet { CameraModel.defaults.set(peaking, forKey: "peaking") }
     }
     @Published var histogram: [Float] = []
+    /// Where the photo sits in a viewfinder of `size` (ratio / full-screen shape + Frame-style zoom crop).
+    func previewPhotoRect(in size: CGSize) -> CGRect {
+        let r = fullLayout ? size.width / max(size.height, 1) : CGFloat(ratio.value)
+        var w = size.width, h = size.width / r
+        if h > size.height { h = size.height; w = h * r }
+        if zoomStyle == .frame { w /= cropFactor; h /= cropFactor }
+        return CGRect(x: (size.width - w) / 2, y: (size.height - h) / 2, width: w, height: h)
+    }
+
     /// Peaking is drawn while focusing by hand.
     var peakingActive: Bool { peaking && manualFocus != nil }
     @Published private(set) var isBursting = false
@@ -456,6 +476,7 @@ final class CameraModel: NSObject, ObservableObject {
         configureRAW()
         configurePhotoDimensions()
         configureLive()
+        configureDepth()
         readManualRanges(newDevice)
         let flash = newDevice.hasFlash
         DispatchQueue.main.async {
@@ -808,6 +829,7 @@ final class CameraModel: NSObject, ObservableObject {
         configureRAW()
         configurePhotoDimensions()
         configureLive()
+        configureDepth()
         applyTotalZoom(totalZoom)
     }
 
@@ -1045,6 +1067,21 @@ final class CameraModel: NSObject, ObservableObject {
         }
     }
 
+    private func configureDepth() {
+        let supported = photoOutput.isDepthDataDeliverySupported
+        let want = supported && portraitMode && captureMode == .photo
+        if photoOutput.isDepthDataDeliveryEnabled != want {
+            session.beginConfiguration()
+            photoOutput.isDepthDataDeliveryEnabled = want
+            session.commitConfiguration()
+        }
+        let matte = want && photoOutput.isPortraitEffectsMatteDeliverySupported
+        if photoOutput.isPortraitEffectsMatteDeliveryEnabled != matte {
+            photoOutput.isPortraitEffectsMatteDeliveryEnabled = matte
+        }
+        DispatchQueue.main.async { self.depthSupported = supported }
+    }
+
     private func configureLive() {
         let supported = photoOutput.isLivePhotoCaptureSupported
         let want = supported && livePhoto && captureMode == .photo
@@ -1062,12 +1099,61 @@ final class CameraModel: NSObject, ObservableObject {
         let dims = d.activeFormat.supportedMaxPhotoDimensions
         guard !dims.isEmpty else { return }
         let target: CMVideoDimensions
-        if highRes {
+        if highRes && !portraitMode {
             target = dims.max { Int($0.width) * Int($0.height) < Int($1.width) * Int($1.height) }!
         } else {
             target = dims.min { abs(Int($0.width) * Int($0.height) - 12_192_768) < abs(Int($1.width) * Int($1.height) - 12_192_768) }!
         }
         photoOutput.maxPhotoDimensions = target
+    }
+
+    // MARK: Night mode
+    private var nightCollector: NightFrameCollector?
+
+    private func captureNight(recipe: FilmRecipe, mode: SaveMode, angle: CGFloat) {
+        let frames = 6
+        nightProgress = frames
+        toast = L("Hold still…")
+        sessionQueue.async {
+            if let c = self.photoOutput.connection(with: .video), c.isVideoRotationAngleSupported(angle) {
+                c.videoRotationAngle = angle
+            }
+            let collector = NightFrameCollector(count: frames) { [weak self] datas in
+                guard let self else { return }
+                DispatchQueue.main.async { self.nightProgress = 0; self.nightCollector = nil }
+                guard !datas.isEmpty else {
+                    DispatchQueue.main.async { self.isCapturing = false; self.toast = L("Night photo failed") }
+                    return
+                }
+                let processor = PhotoCaptureProcessor(
+                    recipe: recipe, mode: mode, context: self.processingContext, queue: self.processQueue
+                ) { result in
+                    DispatchQueue.main.async {
+                        self.isCapturing = false
+                        switch result {
+                        case .success(.saved(let thumb)): self.lastThumbnail = thumb
+                        case .success: break
+                        case .failure(let e): self.toast = e.localizedDescription
+                        }
+                    }
+                }
+                processor.processNight(datas)
+            } onFrame: { [weak self] left in
+                DispatchQueue.main.async { self?.nightProgress = left }
+            }
+            DispatchQueue.main.sync { self.nightCollector = collector }
+            for _ in 0..<frames {
+                let st: AVCapturePhotoSettings = self.photoOutput.availablePhotoCodecTypes.contains(.hevc)
+                    ? AVCapturePhotoSettings(format: [AVVideoCodecKey: AVVideoCodecType.hevc]) : AVCapturePhotoSettings()
+                st.photoQualityPrioritization = .balanced
+                st.flashMode = .off
+                if let d = self.device?.activeFormat.supportedMaxPhotoDimensions.min(by: {
+                    Int($0.width) * Int($0.height) < Int($1.width) * Int($1.height) }) {
+                    st.maxPhotoDimensions = d
+                }
+                self.photoOutput.capturePhoto(with: st, delegate: collector)
+            }
+        }
     }
 
     // MARK: Capture
@@ -1083,7 +1169,13 @@ final class CameraModel: NSObject, ObservableObject {
         let angle = outputAngle()
         var aspect: Double? = fullLayout ? screenAspect : (ratio == .r3x4 ? nil : ratio.value)
         if landscape, let a = aspect { aspect = 1 / a }
-        let recipe = FilmRecipe(lookID: look.id, settings: settings,
+        var shotSettings = settings
+        if portraitMode && depthSupported && !burst {
+            if shotSettings.portraitBlur < 0.01 { shotSettings.portraitBlur = 0.6 }
+        } else {
+            shotSettings.portraitBlur = 0
+        }
+        let recipe = FilmRecipe(lookID: look.id, settings: shotSettings,
                                 stamp: dateStamp ? DateStamp.text() : nil,
                                 aspect: aspect,
                                 zoom: cropFactor > 1.01 ? Double(cropFactor) : nil,
@@ -1095,6 +1187,10 @@ final class CameraModel: NSObject, ObservableObject {
         let wantRAW = proRAW && position == .back && !burst && !doubleExposure
         let flash = burst ? AVCaptureDevice.FlashMode.off : flashMode
         let isDouble = doubleExposure && !burst
+        if nightMode && !burst && !isDouble {
+            captureNight(recipe: recipe, mode: mode, angle: angle)
+            return
+        }
         let first = firstExposureData
         let hold = isDouble && first == nil
 
@@ -1122,6 +1218,14 @@ final class CameraModel: NSObject, ObservableObject {
                 photoSettings.maxPhotoDimensions = self.photoOutput.maxPhotoDimensions
             }
             if self.photoOutput.supportedFlashModes.contains(flash) { photoSettings.flashMode = flash }
+            if self.photoOutput.isDepthDataDeliveryEnabled && !burst && photoSettings.rawPhotoPixelFormatType == 0 {
+                photoSettings.isDepthDataDeliveryEnabled = true
+                photoSettings.embedsDepthDataInPhoto = true
+                if self.photoOutput.isPortraitEffectsMatteDeliveryEnabled {
+                    photoSettings.isPortraitEffectsMatteDeliveryEnabled = true
+                    photoSettings.embedsPortraitEffectsMatteInPhoto = true
+                }
+            }
             if self.photoOutput.isLivePhotoCaptureEnabled && !burst && !isDouble && photoSettings.rawPhotoPixelFormatType == 0 {
                 photoSettings.livePhotoMovieFileURL = FileManager.default.temporaryDirectory
                     .appendingPathComponent("live-src-\(photoSettings.uniqueID).mov")
@@ -1253,5 +1357,40 @@ extension CameraModel: AVCaptureMetadataOutputObjectsDelegate {
 extension CameraModel: PHPhotoLibraryChangeObserver {
     func photoLibraryDidChange(_ changeInstance: PHChange) {
         DispatchQueue.main.async { self.refreshThumbnail() }
+    }
+}
+
+/// Collects the frames of a night shot.
+final class NightFrameCollector: NSObject, AVCapturePhotoCaptureDelegate {
+    private let count: Int
+    private var frames: [Int64: Data] = [:]
+    private var order: [Int64] = []
+    private var finished = 0
+    private let done: ([Data]) -> Void
+    private let onFrame: (Int) -> Void
+    private let lock = NSLock()
+
+    init(count: Int, done: @escaping ([Data]) -> Void, onFrame: @escaping (Int) -> Void) {
+        self.count = count
+        self.done = done
+        self.onFrame = onFrame
+    }
+
+    func photoOutput(_ output: AVCapturePhotoOutput, didFinishProcessingPhoto photo: AVCapturePhoto, error: Error?) {
+        guard error == nil, let d = photo.fileDataRepresentation() else { return }
+        lock.lock(); frames[photo.resolvedSettings.uniqueID] = d; lock.unlock()
+    }
+
+    func photoOutput(_ output: AVCapturePhotoOutput, didFinishCaptureFor resolvedSettings: AVCaptureResolvedPhotoSettings,
+                     error: Error?) {
+        lock.lock()
+        order.append(resolvedSettings.uniqueID)
+        finished += 1
+        let left = count - finished
+        let all = finished == count
+        let datas = order.compactMap { frames[$0] }
+        lock.unlock()
+        onFrame(left)
+        if all { done(datas) }
     }
 }

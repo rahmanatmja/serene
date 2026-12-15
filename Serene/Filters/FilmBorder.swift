@@ -71,6 +71,21 @@ enum FilmBorder: String, CaseIterable, Identifiable, Codable {
         return out.cropped(to: canvas)
     }
 
+    // Small images reused between frames (the live preview redraws 30× a second).
+    private static var cache: [String: CGImage] = [:]
+    private static let cacheLock = NSLock()
+    private static func cached(_ key: String, _ make: () -> CGImage?) -> CGImage? {
+        cacheLock.lock()
+        if let c = cache[key] { cacheLock.unlock(); return c }
+        cacheLock.unlock()
+        guard let img = make() else { return nil }
+        cacheLock.lock()
+        if cache.count > 40 { cache.removeAll() }
+        cache[key] = img
+        cacheLock.unlock()
+        return img
+    }
+
     // MARK: 35mm sprocket holes (one small tile, repeated).
     private func sprockets(on base: CIImage, photo: CGRect, portrait: Bool, band: CGFloat, unit: CGFloat) -> CIImage {
         let holeW = unit * 0.035, holeH = unit * 0.05, pitch = unit * 0.075
@@ -78,15 +93,17 @@ enum FilmBorder: String, CaseIterable, Identifiable, Codable {
         let fmt = UIGraphicsImageRendererFormat()
         fmt.scale = 1
         fmt.opaque = false
-        let tile = UIGraphicsImageRenderer(size: CGSize(width: ceil(tileSize.width), height: ceil(tileSize.height)),
-                                           format: fmt).image { ctx in
-            UIColor(white: 0.93, alpha: 1).setFill()
-            let r = portrait
-                ? CGRect(x: 0, y: (pitch - holeW) / 2, width: holeH, height: holeW)
-                : CGRect(x: (pitch - holeW) / 2, y: 0, width: holeW, height: holeH)
-            UIBezierPath(roundedRect: r, cornerRadius: holeW * 0.22).fill()
-        }
-        guard let cg = tile.cgImage else { return base }
+        let key = "sprocket-\(Int(unit))-\(portrait)"
+        guard let cg = Self.cached(key, {
+            UIGraphicsImageRenderer(size: CGSize(width: ceil(tileSize.width), height: ceil(tileSize.height)),
+                                    format: fmt).image { _ in
+                UIColor(white: 0.93, alpha: 1).setFill()
+                let r = portrait
+                    ? CGRect(x: 0, y: (pitch - holeW) / 2, width: holeH, height: holeW)
+                    : CGRect(x: (pitch - holeW) / 2, y: 0, width: holeW, height: holeH)
+                UIBezierPath(roundedRect: r, cornerRadius: holeW * 0.22).fill()
+            }.cgImage
+        }) else { return base }
         let tiled = CIImage(cgImage: cg).applyingFilter("CIAffineTile",
                                                          parameters: [kCIInputTransformKey: NSValue(cgAffineTransform: .identity)])
         let canvas = base.extent
@@ -123,9 +140,10 @@ enum FilmBorder: String, CaseIterable, Identifiable, Codable {
         let fmt = UIGraphicsImageRendererFormat()
         fmt.scale = 1
         fmt.opaque = false
-        let img = UIGraphicsImageRenderer(size: CGSize(width: ceil(ts.width) + 2, height: ceil(ts.height) + 2),
-                                          format: fmt).image { _ in str.draw(at: CGPoint(x: 1, y: 1)) }
-        guard let cg = img.cgImage else { return base }
+        guard let cg = Self.cached("text-\(rawValue)-\(Int(size))-\(s)", {
+            UIGraphicsImageRenderer(size: CGSize(width: ceil(ts.width) + 2, height: ceil(ts.height) + 2),
+                                    format: fmt).image { _ in str.draw(at: CGPoint(x: 1, y: 1)) }.cgImage
+        }) else { return base }
         var t = CIImage(cgImage: cg)
         let canvas = base.extent
         var origin: CGPoint

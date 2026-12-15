@@ -150,3 +150,14 @@
 "Front camera" = "Kamera depan";
 "Mirror" = "Cermin";
 "Mirror front camera" = "Cerminkan kamera depan";
+
+/* v1.5 */
+"Night" = "Malam";
+"NIGHT" = "MALAM";
+"Portrait" = "Potret";
+"PORTRAIT" = "POTRET";
+"Hold still…" = "Tahan, jangan gerak…";
+"Night photo failed" = "Foto malam gagal";
+"Background blur" = "Blur latar";
+"Today" = "Hari ini";
+"Yesterday" = "Kemarin";

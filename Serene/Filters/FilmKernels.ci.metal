@@ -88,5 +88,10 @@ namespace coreimage {
         float k = smoothstep(threshold, threshold * 1.6, g);
         return float4(mix(base.rgb, tint, k * 0.9), base.a);
     }
+
+    /// Running average for night mode: a + (b - a) * t.
+    float4 serene_lerp(sample_t a, sample_t b, float t) {
+        return float4(mix(a.rgb, b.rgb, t), 1.0);
+    }
 }
 }

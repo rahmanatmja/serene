@@ -4,6 +4,8 @@ struct AdjustPanel: View {
     @Binding var settings: FilmSettings
     var lookID: String
     var onReset: () -> Void
+    /// Show the background-blur row (photo has depth / portrait mode is on).
+    var showPortrait: Bool = false
 
     private struct Row: Identifiable {
         let id: String
@@ -13,7 +15,8 @@ struct AdjustPanel: View {
     }
 
     private var rows: [Row] {
-        [
+        (showPortrait ? [Row(id: "portraitBlur", label: L("Background blur"), path: \.portraitBlur, range: 0...1)] : [])
+        + [
             Row(id: "intensity", label: L("Look"), path: \.intensity, range: 0...1),
             Row(id: "exposure", label: L("Exposure"), path: \.exposure, range: -2...2),
             Row(id: "temperature", label: L("Temp"), path: \.temperature, range: -1...1),

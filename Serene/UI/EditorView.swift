@@ -26,6 +26,9 @@ final class EditorModel: ObservableObject {
     @Published var quarterTurns = 0 { didSet { schedule() } }
     @Published var straighten: Double = 0 { didSet { schedule() } }
     @Published var detecting = false
+    /// Person matte / depth saved with the photo (portrait blur), if any.
+    @Published var hasDepth = false
+    private var mask: CIImage?
     @Published var border: String? { didSet { schedule() } }
     @Published var borderInfo = false { didSet { schedule() } }
     private var captionDate = Date()
@@ -53,12 +56,14 @@ final class EditorModel: ObservableObject {
                         self.fail(); return
                     }
                     let img = raw.oriented(forExifOrientation: input.fullSizeImageOrientation)
+                    self.mask = Portrait.mask(fromURL: url, orientation: input.fullSizeImageOrientation)
                     self.finishLoading(img, recipe: PhotoLibrary.recipe(from: input), input: input, imported: nil)
                 }
             }
         case .imported(let data, let uti):
             queue.async {
                 guard let img = CIImage(data: data, options: [.applyOrientationProperty: true]) else { self.fail(); return }
+                self.mask = Portrait.mask(fromData: data)
                 self.finishLoading(img, recipe: nil, input: nil, imported: (data, uti))
             }
         }
@@ -94,6 +99,7 @@ final class EditorModel: ObservableObject {
                 self.look = FilmLook.natural
                 self.settings = FilmLook.natural.defaults
             }
+            self.hasDepth = self.mask != nil
             self.loading = false
             self.schedule()
         }
@@ -164,8 +170,9 @@ final class EditorModel: ObservableObject {
         if rendering { dirty = true; return }
         rendering = true
         let recipe = self.recipe
+        let mask = self.mask
         queue.async {
-            let out = RecipeRenderer.render(proxy, recipe: recipe, seed: 0)
+            let out = RecipeRenderer.render(proxy, recipe: recipe, seed: 0, mask: mask)
             let cg = self.context.createCGImage(out, from: out.extent)
             let plain = RecipeRenderer.framing(proxy, recipe: recipe)
             let cgBefore = self.context.createCGImage(plain, from: plain.extent)
@@ -184,8 +191,9 @@ final class EditorModel: ObservableObject {
         let recipe = self.recipe
         let input = self.input
         let imported = self.importedData
+        let mask = self.mask
         queue.async {
-            let out = RecipeRenderer.render(base, recipe: recipe, seed: 0)
+            let out = RecipeRenderer.render(base, recipe: recipe, seed: 0, mask: mask)
             let cs = CGColorSpace(name: CGColorSpace.displayP3) ?? CGColorSpaceCreateDeviceRGB()
             let q = [CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String): 0.92]
             guard let jpeg = self.context.jpegRepresentation(of: out, colorSpace: cs, options: q) else {
@@ -274,7 +282,8 @@ struct EditorView: View {
 
             switch tab {
             case .adjust:
-                AdjustPanel(settings: $model.settings, lookID: model.look.id, onReset: model.reset)
+                AdjustPanel(settings: $model.settings, lookID: model.look.id, onReset: model.reset,
+                            showPortrait: model.hasDepth)
             case .crop:
                 CropPanel(model: model)
             case .look:

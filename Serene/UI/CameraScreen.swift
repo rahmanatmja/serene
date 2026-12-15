@@ -1,5 +1,6 @@
 import SwiftUI
 import AVFoundation
+import AVKit
 import PhotosUI
 
 enum ManualControl: String, CaseIterable, Identifiable {
@@ -101,6 +102,10 @@ struct CameraScreen: View {
                 .ignoresSafeArea(edges: .top)
                 .transition(.move(edge: .top).combined(with: .opacity))
             }
+
+            HardwareShutter { if !showGallery && importing == nil { shoot() } }
+                .frame(width: 1, height: 1)
+                .allowsHitTesting(false)
 
             if let toast = camera.toast {
                 ToastView(text: toast)
@@ -231,6 +236,17 @@ struct CameraScreen: View {
                     .allowsHitTesting(false)
                 }
 
+                if camera.nightProgress > 0 {
+                    VStack(spacing: 8) {
+                        ProgressView().tint(.white)
+                        Text(L("Hold still…")).font(.system(size: 14, weight: .semibold))
+                    }
+                    .foregroundStyle(.white)
+                    .padding(18)
+                    .background(RoundedRectangle(cornerRadius: 16).fill(.black.opacity(0.5)))
+                    .allowsHitTesting(false)
+                }
+
                 if camera.isBursting {
                     Text("\(camera.burstCount)")
                         .font(.system(size: 44, weight: .semibold, design: .rounded).monospacedDigit())
@@ -280,7 +296,7 @@ struct CameraScreen: View {
 
     /// The crop frame (ratio / full-screen shape + digital zoom), in Frame zoom style.
     private func frameRect(in size: CGSize) -> CGRect? {
-        guard camera.captureMode == .photo, camera.zoomStyle == .frame else { return nil }
+        guard camera.captureMode == .photo, camera.zoomStyle == .frame, camera.border == nil else { return nil }
         if camera.cropFactor < 1.01 && (camera.fullLayout || camera.ratio == .r3x4) { return nil }
         let r = camera.fullLayout ? size.width / max(size.height, 1) : CGFloat(camera.ratio.value)
         var w = size.width, h = size.width / r
@@ -296,7 +312,9 @@ struct CameraScreen: View {
                 VStack(alignment: .leading, spacing: 5) {
                     if camera.aeafLocked { badge(L("AE/AF LOCK")) }
                     if camera.doubleExposure { badge(camera.firstExposure == nil ? L("DOUBLE 1/2") : L("DOUBLE 2/2")) }
-                    if camera.highRes && camera.captureMode == .photo { badge("48MP", dim: true) }
+                    if camera.highRes && camera.captureMode == .photo && !camera.portraitMode { badge("48MP", dim: true) }
+                    if camera.nightMode && camera.captureMode == .photo { badge(L("NIGHT"), dim: true) }
+                    if camera.portraitMode && camera.depthSupported && camera.captureMode == .photo { badge(L("PORTRAIT"), dim: true) }
                     if camera.cinematic && camera.captureMode == .video { badge(L("CINEMATIC"), dim: true) }
                     if let b = camera.border.flatMap(FilmBorder.init(rawValue:)), camera.captureMode == .photo {
                         badge(b.label.uppercased(), dim: true)
@@ -776,7 +794,8 @@ struct LookDrawer: View {
             .frame(width: 200)
 
             if adjust {
-                AdjustPanel(settings: $camera.settings, lookID: camera.look.id, onReset: camera.resetSettings)
+                AdjustPanel(settings: $camera.settings, lookID: camera.look.id, onReset: camera.resetSettings,
+                            showPortrait: camera.portraitMode)
             } else {
                 LookPicker(selectedID: camera.look.id, activePresetID: camera.activePresetID,
                            onSelect: { camera.select($0) }, onSelectPreset: { camera.apply($0) },
@@ -830,6 +849,10 @@ struct QuickPanel: View {
                     }
                     chip(L("Date stamp"), "calendar", camera.dateStamp) { camera.dateStamp.toggle() }
                     chip(L("Double exposure"), "circle.circle", camera.doubleExposure) { camera.doubleExposure.toggle() }
+                    chip(L("Night"), "moon.stars", camera.nightMode) { camera.nightMode.toggle() }
+                    if camera.depthSupported {
+                        chip(L("Portrait"), "person.and.background.dotted", camera.portraitMode) { camera.portraitMode.toggle() }
+                    }
                     chip(L("Manual"), "dial.medium", camera.manualMode) { camera.manualMode.toggle() }
                 }
             } else {
@@ -935,5 +958,35 @@ struct HistogramView: View {
         }
         .allowsHitTesting(false)
         .animation(.linear(duration: 0.15), value: bins)
+    }
+}
+
+/// Volume buttons (and the Action button) take a photo / start-stop recording, like the native camera.
+/// Uses AVCaptureEventInteraction (iOS 17.2+); does nothing on older systems.
+struct HardwareShutter: UIViewRepresentable {
+    var action: () -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(action: action) }
+
+    func makeUIView(context: Context) -> UIView {
+        let v = UIView()
+        if #available(iOS 17.2, *) {
+            let c = context.coordinator
+            let interaction = AVCaptureEventInteraction { event in
+                if event.phase == .ended { c.action() }
+            }
+            interaction.isEnabled = true
+            v.addInteraction(interaction)
+        }
+        return v
+    }
+
+    func updateUIView(_ uiView: UIView, context: Context) {
+        context.coordinator.action = action
+    }
+
+    final class Coordinator {
+        var action: () -> Void
+        init(action: @escaping () -> Void) { self.action = action }
     }
 }

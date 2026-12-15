@@ -4,8 +4,12 @@ import UIKit
 /// Renders a full recipe (crop ratio → film look → date stamp). Shared by capture,
 /// the editor and "paste recipe" in the gallery.
 enum RecipeRenderer {
-    static func render(_ base: CIImage, recipe: FilmRecipe, seed: CGFloat) -> CIImage {
-        var img = geometry(normalized(base), recipe: recipe)
+    static func render(_ base: CIImage, recipe: FilmRecipe, seed: CGFloat, mask: CIImage? = nil) -> CIImage {
+        var start = normalized(base)
+        if let mask, recipe.settings.portraitBlur > 0.01 {
+            start = Portrait.blur(start, mask: mask, amount: recipe.settings.portraitBlur)
+        }
+        var img = geometry(start, recipe: recipe)
         if let z = recipe.zoom, z > 1.001 { img = zoomCrop(img, factor: z) }
         if let a = recipe.aspect { img = crop(img, aspect: a) }
         var out = FilmPipeline.apply(img, look: FilmLook.find(recipe.lookID), settings: recipe.settings,
@@ -81,11 +85,15 @@ enum RecipeRenderer {
 /// Orange "digital" date stamp in the bottom-right corner, like old point-and-shoots.
 enum DateStamp {
     /// Caption for borders: "Portra 400 · 15.12.26".
-    static func borderCaption(look: String, date: Date = Date()) -> String {
+    private static let captionFormatter: DateFormatter = {
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")
         f.dateFormat = "dd.MM.yy"
-        return "\(look)  ·  \(f.string(from: date))"
+        return f
+    }()
+
+    static func borderCaption(look: String, date: Date = Date()) -> String {
+        "\(look)  ·  \(captionFormatter.string(from: date))"
     }
 
     static func text(for date: Date = Date()) -> String {
@@ -121,5 +129,65 @@ enum DateStamp {
         over?.setValue(stamp, forKey: kCIInputImageKey)
         over?.setValue(image, forKey: kCIInputBackgroundImageKey)
         return over?.outputImage?.cropped(to: e) ?? image
+    }
+}
+
+/// Portrait mode: background blur from the person matte or depth saved with the photo.
+enum Portrait {
+    /// Foreground mask (white = keep sharp) from an image file's auxiliary data, upright, or nil.
+    static func mask(fromData data: Data) -> CIImage? {
+        if let m = CIImage(data: data, options: [.auxiliaryPortraitEffectsMatte: true, .applyOrientationProperty: true]) {
+            return m
+        }
+        if let d = CIImage(data: data, options: [.auxiliaryDisparity: true, .applyOrientationProperty: true]) {
+            return fromDisparity(d)
+        }
+        return nil
+    }
+
+    static func mask(fromURL url: URL, orientation: Int32) -> CIImage? {
+        if let m = CIImage(contentsOf: url, options: [.auxiliaryPortraitEffectsMatte: true]) {
+            return m.oriented(forExifOrientation: orientation)
+        }
+        if let d = CIImage(contentsOf: url, options: [.auxiliaryDisparity: true]) {
+            return fromDisparity(d.oriented(forExifOrientation: orientation))
+        }
+        return nil
+    }
+
+    /// Near = white. Disparity is normalised, then the nearest ~40% is kept sharp.
+    private static func fromDisparity(_ d: CIImage) -> CIImage? {
+        let ctx = CIContext(options: [.workingColorSpace: NSNull()])
+        guard let minMax = CIFilter(name: "CIAreaMinMaxRed", parameters: [
+            kCIInputImageKey: d, kCIInputExtentKey: CIVector(cgRect: d.extent)])?.outputImage else { return nil }
+        var px = [Float](repeating: 0, count: 4)
+        ctx.render(minMax, toBitmap: &px, rowBytes: 16, bounds: CGRect(x: 0, y: 0, width: 1, height: 1),
+                   format: .RGBAf, colorSpace: nil)
+        let lo = px[0], hi = max(px[1], px[0] + 1e-3)
+        // (d - lo) / (hi - lo), then a soft step around 0.55.
+        let span = hi - lo
+        let norm = d.applyingFilter("CIColorMatrix", parameters: [
+            "inputRVector": CIVector(x: CGFloat(1 / span), y: 0, z: 0, w: 0),
+            "inputGVector": CIVector(x: CGFloat(1 / span), y: 0, z: 0, w: 0),
+            "inputBVector": CIVector(x: CGFloat(1 / span), y: 0, z: 0, w: 0),
+            "inputBiasVector": CIVector(x: CGFloat(-lo / span), y: CGFloat(-lo / span), z: CGFloat(-lo / span), w: 0),
+        ])
+        return norm.applyingFilter("CIColorControls", parameters: [kCIInputContrastKey: 3.0])
+            .applyingFilter("CIColorClamp")
+    }
+
+    static func blur(_ img: CIImage, mask: CIImage, amount: Double) -> CIImage {
+        let e = img.extent
+        let m = RecipeRenderer.normalized(mask)
+        let scaled = m.transformed(by: CGAffineTransform(scaleX: e.width / m.extent.width, y: e.height / m.extent.height))
+            .applyingGaussianBlur(sigma: Double(max(e.width, e.height)) / 600)   // soft edges
+            .cropped(to: e)
+        // Blur where the mask is dark (background).
+        let inverted = scaled.applyingFilter("CIColorInvert")
+        let radius = amount * Double(max(e.width, e.height)) / 120
+        let out = img.clampedToExtent().applyingFilter("CIMaskedVariableBlur", parameters: [
+            "inputMask": inverted, kCIInputRadiusKey: radius,
+        ])
+        return out.cropped(to: e)
     }
 }

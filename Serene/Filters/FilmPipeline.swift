@@ -204,6 +204,7 @@ enum FilmKernels {
     static let highlightMask = load("serene_highlight_mask")
     static let double = load("serene_double")
     static let zebra = load("serene_zebra")
+    static let lerp = load("serene_lerp")
     static let peaking: CIKernel? = {
         guard let lib = library else { return nil }
         return try? CIKernel(functionName: "serene_peaking", fromMetalLibraryData: lib)

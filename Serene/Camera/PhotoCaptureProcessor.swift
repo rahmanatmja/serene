@@ -38,6 +38,8 @@ final class PhotoCaptureProcessor: NSObject, AVCapturePhotoCaptureDelegate {
     private let queue: DispatchQueue
     private let completion: (Result<CaptureOutcome, Error>) -> Void
     private let doubleFirst: Data?
+    /// Night mode: the other frames of the burst, merged into this one.
+    var nightFrames: [Data] = []
     private let holdForDouble: Bool
 
     private var processedData: Data?
@@ -86,6 +88,14 @@ final class PhotoCaptureProcessor: NSObject, AVCapturePhotoCaptureDelegate {
         queue.async { self.process() }
     }
 
+    /// Night mode entry: the first frame becomes this capture, the rest are merged in.
+    func processNight(_ frames: [Data]) {
+        guard let first = frames.first else { completion(.failure(CaptureError.noData)); return }
+        processedData = first
+        nightFrames = Array(frames.dropFirst())
+        queue.async { self.process() }
+    }
+
     private func process() {
         // Reference image: the processed photo, oriented upright.
         var processed: CIImage?
@@ -101,6 +111,13 @@ final class PhotoCaptureProcessor: NSObject, AVCapturePhotoCaptureDelegate {
         }
         if image == nil { image = processed }
         guard var base = image else { completion(.failure(CaptureError.renderFailed)); return }
+
+        if !nightFrames.isEmpty {
+            let others = nightFrames.compactMap { CIImage(data: $0, options: [.applyOrientationProperty: true]) }
+            base = NightMerge.merge(base, others)
+        }
+        // Portrait: background blur from the matte / depth embedded in the photo.
+        let mask = recipe.settings.portraitBlur > 0.01 ? processedData.flatMap(Portrait.mask(fromData:)) : nil
 
         // Double exposure, shot 1: keep the photo and show it as a ghost.
         if holdForDouble, let data = processedData {
@@ -121,7 +138,7 @@ final class PhotoCaptureProcessor: NSObject, AVCapturePhotoCaptureDelegate {
             if let blended = kernel.apply(extent: b.extent, arguments: [aa, b, Float(0.85)]) { base = blended }
         }
 
-        let filtered = RecipeRenderer.render(base, recipe: recipe, seed: CGFloat.random(in: 0...500))
+        let filtered = RecipeRenderer.render(base, recipe: recipe, seed: CGFloat.random(in: 0...500), mask: mask)
 
         var props = processed?.properties ?? base.properties
         props[kCGImagePropertyOrientation as String] = 1
@@ -142,7 +159,7 @@ final class PhotoCaptureProcessor: NSObject, AVCapturePhotoCaptureDelegate {
         }
 
         // Live Photo: filtered still (JPEG with the shared identifier) + filtered movie.
-        if let movie = liveMovie, let id = liveID, doubleFirst == nil {
+        if let movie = liveMovie, let id = liveID, doubleFirst == nil, nightFrames.isEmpty {
             var liveProps = props
             var apple = liveProps[kCGImagePropertyMakerAppleDictionary as String] as? [String: Any] ?? [:]
             apple["17"] = id
@@ -170,7 +187,7 @@ final class PhotoCaptureProcessor: NSObject, AVCapturePhotoCaptureDelegate {
             return
         }
 
-        switch doubleFirst != nil ? SaveMode.bake : mode {
+        switch doubleFirst != nil || !nightFrames.isEmpty ? SaveMode.bake : mode {
         case .bake:
             guard let heic = context.heifRepresentation(of: final, format: .RGBA8, colorSpace: colorSpace, options: quality) else {
                 completion(.failure(CaptureError.renderFailed)); return

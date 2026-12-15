@@ -59,6 +59,37 @@ final class GalleryModel: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         }
     }
 
+    struct Day: Identifiable {
+        let id: Date
+        let title: String
+        var items: [AssetItem]
+    }
+
+    private static let dayFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.setLocalizedDateFormatFromTemplate("EEEE d MMMM yyyy")
+        return f
+    }()
+
+    /// Items grouped by day (oldest day first, like the grid).
+    var days: [Day] {
+        let cal = Calendar.current
+        var out: [Day] = []
+        for item in items {
+            let d = cal.startOfDay(for: item.asset.creationDate ?? .distantPast)
+            if out.last?.id == d {
+                out[out.count - 1].items.append(item)
+            } else {
+                let title: String
+                if cal.isDateInToday(d) { title = L("Today") }
+                else if cal.isDateInYesterday(d) { title = L("Yesterday") }
+                else { title = Self.dayFormatter.string(from: d) }
+                out.append(Day(id: d, title: title, items: [item]))
+            }
+        }
+        return out
+    }
+
     func isFavorite(_ item: AssetItem) -> Bool { favorites.contains(item.id) }
 
     func setFavorite(_ items: [AssetItem], _ on: Bool) {
@@ -108,8 +139,10 @@ struct GalleryView: View {
                 } else {
                     ScrollViewReader { proxy in
                     ScrollView {
-                        LazyVGrid(columns: columns, spacing: 2) {
-                            ForEach(model.items) { item in
+                        LazyVGrid(columns: columns, spacing: 2, pinnedViews: [.sectionHeaders]) {
+                            ForEach(model.days) { day in
+                            Section {
+                            ForEach(day.items) { item in
                                 Color.white.opacity(0.06)
                                     .aspectRatio(1, contentMode: .fit)
                                     .overlay { AssetImage(asset: item.asset, size: CGSize(width: 360, height: 360), fill: true) }
@@ -169,6 +202,15 @@ struct GalleryView: View {
                                         selected.insert(item.id)
                                     }
                                     .id(item.id)
+                            }
+                            } header: {
+                                Text(day.title)
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundStyle(.white)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .padding(.horizontal, 12).padding(.vertical, 8)
+                                    .background(.black.opacity(0.85))
+                            }
                             }
                         }
                         Color.clear.frame(height: 1).id("bottom")
