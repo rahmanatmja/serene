@@ -63,6 +63,9 @@ struct FilmRecipe: Codable, Equatable {
     /// Geometry from the editor: quarter turns, straighten angle (degrees), crop aspect override.
     var quarterTurns: Int? = nil
     var straighten: Double? = nil
+    /// Border style (FilmBorder raw value) and the text printed on it.
+    var border: String? = nil
+    var borderText: String? = nil
 }
 
 struct FilmLook: Identifiable, Equatable, Hashable {

@@ -10,6 +10,8 @@ struct CameraGestureLayer: UIViewRepresentable {
     var onExposureDrag: (_ deltaY: CGFloat, _ began: Bool) -> Void
     var onPinch: (_ scale: CGFloat, _ began: Bool) -> Void
     var onPinchEnded: () -> Void
+    /// Horizontal swipe: -1 = left, +1 = right.
+    var onSwipe: ((Int) -> Void)? = nil
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -27,8 +29,12 @@ struct CameraGestureLayer: UIViewRepresentable {
         let pinch = UIPinchGestureRecognizer(target: c, action: #selector(Coordinator.pinch(_:)))
         pinch.delegate = c
         tap.require(toFail: long)
+        let left = UISwipeGestureRecognizer(target: c, action: #selector(Coordinator.swipe(_:)))
+        left.direction = .left
+        let right = UISwipeGestureRecognizer(target: c, action: #selector(Coordinator.swipe(_:)))
+        right.direction = .right
 
-        [tap, long, pan, pinch].forEach(v.addGestureRecognizer)
+        [tap, long, pan, pinch, left, right].forEach(v.addGestureRecognizer)
         return v
     }
 
@@ -63,6 +69,10 @@ struct CameraGestureLayer: UIViewRepresentable {
             default:
                 panActive = false
             }
+        }
+
+        @objc func swipe(_ g: UISwipeGestureRecognizer) {
+            parent.onSwipe?(g.direction == .left ? 1 : -1)
         }
 
         @objc func pinch(_ g: UIPinchGestureRecognizer) {

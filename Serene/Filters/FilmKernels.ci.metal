@@ -64,5 +64,29 @@ namespace coreimage {
         float3 avg = 0.5 * (a.rgb + b.rgb);
         return float4(mix(avg, screen, mixAmount), 1.0);
     }
+
+    /// Zebra stripes over clipped highlights (preview only). t moves the stripes.
+    float4 serene_zebra(sample_t img, float threshold, float t, destination dest) {
+        float L = dot(img.rgb, float3(0.2126, 0.7152, 0.0722));
+        float2 p = dest.coord();
+        float stripe = step(0.5, fract((p.x + p.y + t) / 14.0));
+        if (L > threshold) {
+            return float4(mix(img.rgb, float3(stripe), 0.75), 1.0);
+        }
+        return img;
+    }
+
+    /// Focus peaking: colours edges with strong local contrast (preview only).
+    float4 serene_peaking(sampler src, float threshold, float3 tint) {
+        float2 c = src.coord();
+        float2 d = src.transform(float2(1.0, 1.0)) - src.transform(float2(0.0, 0.0));
+        float3 w = float3(0.2126, 0.7152, 0.0722);
+        float lx = dot(src.sample(c + float2(d.x, 0.0)).rgb, w) - dot(src.sample(c - float2(d.x, 0.0)).rgb, w);
+        float ly = dot(src.sample(c + float2(0.0, d.y)).rgb, w) - dot(src.sample(c - float2(0.0, d.y)).rgb, w);
+        float g = sqrt(lx * lx + ly * ly);
+        float4 base = src.sample(c);
+        float k = smoothstep(threshold, threshold * 1.6, g);
+        return float4(mix(base.rgb, tint, k * 0.9), base.a);
+    }
 }
 }

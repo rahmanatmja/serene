@@ -237,7 +237,16 @@ final class PhotoLibrary {
                 }
                 // Keep the photo's own crop / stamp if it had a Serene recipe.
                 var r = recipe
-                if let old = Self.recipe(from: input) { r.aspect = old.aspect; r.stamp = old.stamp; r.zoom = old.zoom } else { r.aspect = nil; r.zoom = nil }
+                if let old = Self.recipe(from: input) {
+                    r.aspect = old.aspect; r.stamp = old.stamp; r.zoom = old.zoom
+                    r.quarterTurns = old.quarterTurns; r.straighten = old.straighten
+                } else {
+                    r.aspect = nil; r.zoom = nil; r.quarterTurns = nil; r.straighten = nil
+                }
+                // Border caption uses this photo's own look name and date.
+                if r.border != nil && recipe.borderText != nil {
+                    r.borderText = DateStamp.borderCaption(look: FilmLook.find(r.lookID).name, date: asset.creationDate ?? Date())
+                }
                 let img = raw.oriented(forExifOrientation: input.fullSizeImageOrientation)
                 let out = RecipeRenderer.render(img, recipe: r, seed: 0)
                 let cs = CGColorSpace(name: CGColorSpace.displayP3) ?? CGColorSpaceCreateDeviceRGB()

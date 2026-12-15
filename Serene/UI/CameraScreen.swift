@@ -80,10 +80,20 @@ struct CameraScreen: View {
                 Color.black.opacity(0.35).ignoresSafeArea()
                     .onTapGesture { withAnimation(.easeOut(duration: 0.18)) { showQuick = false } }
                 VStack {
-                    QuickPanel(camera: camera, showGrid: $showGrid, showLevel: $showLevel) {
-                        showQuick = false
-                        showSettings = true
+                    ScrollView {
+                        VStack(spacing: 0) {
+                            QuickPanel(camera: camera, showGrid: $showGrid, showLevel: $showLevel) {
+                                showQuick = false
+                                showSettings = true
+                            }
+                            // Tapping below the panel closes it.
+                            Color.black.opacity(0.001)
+                                .frame(height: root.size.height)
+                                .onTapGesture { withAnimation(.easeOut(duration: 0.18)) { showQuick = false } }
+                        }
                     }
+                    .scrollBounceBehavior(.basedOnSize)
+                    .frame(maxHeight: root.size.height * 0.8)
                     .padding(.top, root.safeAreaInsets.top + 8)
                     .padding(.horizontal, 12)
                     Spacer()
@@ -182,7 +192,12 @@ struct CameraScreen: View {
                             scheduleFocusHide()
                         },
                         onPinch: { scale, began in camera.pinch(scale: scale, began: began) },
-                        onPinchEnded: { camera.pinchEnded() }
+                        onPinchEnded: { camera.pinchEnded() },
+                        onSwipe: { dir in
+                            guard !camera.isRecording else { return }
+                            UISelectionFeedbackGenerator().selectionChanged()
+                            camera.stepLook(dir)
+                        }
                     )
                 }
 
@@ -283,6 +298,13 @@ struct CameraScreen: View {
                     if camera.doubleExposure { badge(camera.firstExposure == nil ? L("DOUBLE 1/2") : L("DOUBLE 2/2")) }
                     if camera.highRes && camera.captureMode == .photo { badge("48MP", dim: true) }
                     if camera.cinematic && camera.captureMode == .video { badge(L("CINEMATIC"), dim: true) }
+                    if let b = camera.border.flatMap(FilmBorder.init(rawValue:)), camera.captureMode == .photo {
+                        badge(b.label.uppercased(), dim: true)
+                    }
+                    if camera.showHistogram && !camera.histogram.isEmpty {
+                        HistogramView(bins: camera.histogram)
+                            .frame(width: 96, height: 44)
+                    }
                 }
                 Spacer()
                 if camera.isRecording {
@@ -368,7 +390,7 @@ struct CameraScreen: View {
                         Image(systemName: "thermometer.medium").font(.system(size: 15, weight: .semibold))
                     }
                 }
-                if camera.position == .back && camera.lensPresets.count > 1 {
+                if camera.lensPresets.count > 1 {
                     lensButtons
                 }
                 pill(wide: true, active: showEV, activeColor: .yellow) {
@@ -823,6 +845,22 @@ struct QuickPanel: View {
                     chip(L("Manual"), "dial.medium", camera.manualMode) { camera.manualMode.toggle() }
                 }
             }
+            section(L("Viewfinder aids")) {
+                chip(L("Histogram"), "chart.bar.fill", camera.showHistogram) { camera.showHistogram.toggle() }
+                chip(L("Zebra"), "line.diagonal", camera.showZebra) { camera.showZebra.toggle() }
+                chip(L("Peaking"), "scope", camera.peaking) { camera.peaking.toggle() }
+            }
+            if camera.captureMode == .photo {
+                section(L("Border")) {
+                    chip(L("None"), "nosign", camera.border == nil) { camera.border = nil }
+                    ForEach(FilmBorder.allCases) { b in
+                        chip(b.label, b.icon, camera.border == b.rawValue) { camera.border = b.rawValue }
+                    }
+                    if camera.border != nil {
+                        chip(L("Look + date"), "text.below.photo", camera.borderInfo) { camera.borderInfo.toggle() }
+                    }
+                }
+            }
             Button(action: openSettings) {
                 Label(L("Settings"), systemImage: "gearshape")
                     .font(.system(size: 14, weight: .semibold))
@@ -860,5 +898,35 @@ struct QuickPanel: View {
             .background(RoundedRectangle(cornerRadius: 10).fill(on ? Color.yellow : Color.white.opacity(0.1)))
         }
         .buttonStyle(.plain)
+    }
+}
+
+/// Small luminance histogram for the viewfinder.
+struct HistogramView: View {
+    let bins: [Float]
+
+    var body: some View {
+        GeometryReader { g in
+            Path { p in
+                let w = g.size.width / CGFloat(max(bins.count - 1, 1))
+                p.move(to: CGPoint(x: 0, y: g.size.height))
+                for (i, b) in bins.enumerated() {
+                    p.addLine(to: CGPoint(x: CGFloat(i) * w, y: g.size.height * (1 - CGFloat(min(b, 1)))))
+                }
+                p.addLine(to: CGPoint(x: g.size.width, y: g.size.height))
+                p.closeSubpath()
+            }
+            .fill(Color.white.opacity(0.75))
+        }
+        .padding(4)
+        .background(RoundedRectangle(cornerRadius: 6).fill(.black.opacity(0.45)))
+        .overlay(alignment: .trailing) {
+            // Right edge turns red when highlights clip.
+            if (bins.last ?? 0) > 0.05 {
+                Rectangle().fill(Color.red).frame(width: 2).padding(.vertical, 4)
+            }
+        }
+        .allowsHitTesting(false)
+        .animation(.linear(duration: 0.15), value: bins)
     }
 }

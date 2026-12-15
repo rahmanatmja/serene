@@ -11,6 +11,9 @@ enum RecipeRenderer {
         var out = FilmPipeline.apply(img, look: FilmLook.find(recipe.lookID), settings: recipe.settings,
                                      grainSeed: seed, effectSeed: recipe.seed ?? 0)
         if let stamp = recipe.stamp, !stamp.isEmpty { out = DateStamp.apply(stamp, to: out) }
+        if let b = recipe.border.flatMap(FilmBorder.init(rawValue:)) {
+            out = b.apply(to: out, info: recipe.borderText)
+        }
         return out
     }
 
@@ -77,6 +80,14 @@ enum RecipeRenderer {
 
 /// Orange "digital" date stamp in the bottom-right corner, like old point-and-shoots.
 enum DateStamp {
+    /// Caption for borders: "Portra 400 · 15.12.26".
+    static func borderCaption(look: String, date: Date = Date()) -> String {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "dd.MM.yy"
+        return "\(look)  ·  \(f.string(from: date))"
+    }
+
     static func text(for date: Date = Date()) -> String {
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")

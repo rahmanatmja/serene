@@ -89,6 +89,7 @@ struct GalleryView: View {
     @State private var loadingImport = false
     @State private var selecting = false
     @State private var selected: Set<String> = []
+    @State private var batchProgress: String?
 
     private let columns = Array(repeating: GridItem(.flexible(), spacing: 2), count: 3)
 
@@ -113,6 +114,15 @@ struct GalleryView: View {
                                     .aspectRatio(1, contentMode: .fit)
                                     .overlay { AssetImage(asset: item.asset, size: CGSize(width: 360, height: 360), fill: true) }
                                     .clipped()
+                                    .overlay(alignment: .topLeading) {
+                                        if item.asset.mediaSubtypes.contains(.photoLive) {
+                                            Image(systemName: "livephoto")
+                                                .font(.system(size: 11, weight: .semibold))
+                                                .foregroundStyle(.white)
+                                                .padding(5)
+                                                .shadow(radius: 2)
+                                        }
+                                    }
                                     .overlay(alignment: .bottomLeading) {
                                         if model.isFavorite(item) {
                                             Image(systemName: "heart.fill")
@@ -185,6 +195,16 @@ struct GalleryView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Color.black)
             .overlay { if loadingImport { ProgressView() } }
+            .overlay {
+                if let batchProgress {
+                    VStack(spacing: 10) {
+                        ProgressView()
+                        Text(batchProgress).font(.footnote)
+                    }
+                    .padding(20)
+                    .background(RoundedRectangle(cornerRadius: 16).fill(.ultraThinMaterial))
+                }
+            }
             .navigationTitle("Serene")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -243,6 +263,9 @@ extension GalleryView {
                 model.setFavorite(items, !allFav)
             } label: { Image(systemName: allFav ? "heart.slash" : "heart") }
             .disabled(items.isEmpty)
+            Spacer().frame(width: 24)
+            Button { pasteRecipe(to: items) } label: { Image(systemName: "doc.on.clipboard") }
+                .disabled(items.isEmpty || RecipeClipboard.recipe == nil || batchProgress != nil)
             Spacer()
             Text(items.isEmpty ? L("Select photos") : LF("%d selected", items.count))
                 .font(.system(size: 14, weight: .semibold))
@@ -263,6 +286,35 @@ extension GalleryView {
         .padding(.horizontal, 30)
         .padding(.vertical, 14)
         .background(.ultraThinMaterial)
+    }
+}
+
+extension GalleryView {
+    /// Applies the copied recipe to every selected photo, one at a time.
+    func pasteRecipe(to items: [AssetItem]) {
+        guard var recipe = RecipeClipboard.recipe else { return }
+        recipe.stamp = nil
+        let photos = items.filter { $0.asset.mediaType == .image }
+        guard !photos.isEmpty else { return }
+        var failed = 0
+        func next(_ i: Int) {
+            guard i < photos.count else {
+                batchProgress = nil
+                if failed > 0 { print("Serene: \(failed) photos failed") }
+                selecting = false
+                selected = []
+                model.load()
+                return
+            }
+            batchProgress = LF("Applying recipe %d of %d", i + 1, photos.count)
+            PhotoLibrary.shared.applyRecipe(recipe, to: photos[i].asset) { result in
+                DispatchQueue.main.async {
+                    if case .failure = result { failed += 1 }
+                    next(i + 1)
+                }
+            }
+        }
+        next(0)
     }
 }
 
@@ -363,6 +415,7 @@ struct PhotoViewer: View {
     @State private var currentRecipe: FilmRecipe?
     @State private var busy = false
     @State private var toast: String?
+    @State private var playingLive: String?
 
     /// Live list from the gallery, so deletions elsewhere show up here too.
     private var liveItems: [AssetItem] { gallery.loaded ? gallery.items : items }
@@ -385,11 +438,25 @@ struct PhotoViewer: View {
             }
             .tabViewStyle(.page(indexDisplayMode: .never))
 
+            if let id = playingLive, let item = liveItems.first(where: { $0.id == id }) {
+                LivePhotoPlayer(asset: item.asset) { playingLive = nil }
+                    .ignoresSafeArea()
+                    .onTapGesture { playingLive = nil }
+            }
+
             VStack {
                 HStack {
                     Button { dismiss() } label: {
                         Image(systemName: "chevron.down").font(.system(size: 18, weight: .semibold))
                             .frame(width: 44, height: 44)
+                    }
+                    if let item = current, item.asset.mediaSubtypes.contains(.photoLive) {
+                        Button { playingLive = item.id } label: {
+                            Label("LIVE", systemImage: "livephoto.play")
+                                .font(.system(size: 12, weight: .bold))
+                                .padding(.horizontal, 8).padding(.vertical, 5)
+                                .background(Capsule().fill(.black.opacity(0.45)))
+                        }
                     }
                     Spacer()
                     if let date = current?.asset.creationDate {
@@ -448,7 +515,7 @@ struct PhotoViewer: View {
             }
         }
         .onAppear { selection = start.id }
-        .onChange(of: selection) { _, _ in loadRecipe() }
+        .onChange(of: selection) { _, _ in loadRecipe(); playingLive = nil }
         .onChange(of: liveItems.map(\.id)) { _, ids in
             if ids.isEmpty { dismiss() } else if !ids.contains(selection) { selection = ids.last ?? "" }
         }
@@ -692,6 +759,47 @@ struct ZoomableImage: UIViewRepresentable {
             case .ended, .cancelled, .failed: onHold(false)
             default: break
             }
+        }
+    }
+}
+
+/// Plays a Live Photo once, then calls `onEnd`.
+struct LivePhotoPlayer: UIViewRepresentable {
+    let asset: PHAsset
+    var onEnd: () -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(onEnd: onEnd) }
+
+    func makeUIView(context: Context) -> PHLivePhotoView {
+        let v = PHLivePhotoView()
+        v.contentMode = .scaleAspectFit
+        v.backgroundColor = .black
+        v.delegate = context.coordinator
+        let o = PHLivePhotoRequestOptions()
+        o.isNetworkAccessAllowed = true
+        o.deliveryMode = .highQualityFormat
+        o.version = .current
+        PHImageManager.default().requestLivePhoto(for: asset, targetSize: PHImageManagerMaximumSize,
+                                                  contentMode: .aspectFit, options: o) { live, info in
+            guard let live, (info?[PHImageResultIsDegradedKey] as? Bool) != true else {
+                if live == nil { DispatchQueue.main.async { onEnd() } }
+                return
+            }
+            DispatchQueue.main.async {
+                v.livePhoto = live
+                v.startPlayback(with: .full)
+            }
+        }
+        return v
+    }
+
+    func updateUIView(_ v: PHLivePhotoView, context: Context) {}
+
+    final class Coordinator: NSObject, PHLivePhotoViewDelegate {
+        let onEnd: () -> Void
+        init(onEnd: @escaping () -> Void) { self.onEnd = onEnd }
+        func livePhotoView(_ v: PHLivePhotoView, didEndPlaybackWith style: PHLivePhotoViewPlaybackStyle) {
+            onEnd()
         }
     }
 }

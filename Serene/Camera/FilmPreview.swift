@@ -62,6 +62,12 @@ struct FilmPreview: UIViewRepresentable {
             img = FilmPipeline.apply(img, look: look, settings: settings,
                                      grainSeed: CGFloat(frameNumber % 97) * 53,
                                      effectSeed: camera.effectSeed)
+            if camera.showHistogram && frameNumber % 6 == 0,
+               let bins = PreviewAids.histogram(img, context: ciContext) {
+                DispatchQueue.main.async { self.camera.histogram = bins }
+            }
+            if camera.peakingActive { img = PreviewAids.peaking(img) }
+            if camera.showZebra { img = PreviewAids.zebra(img, phase: CGFloat(frameNumber % 28)) }
 
             ciContext.render(img, to: drawable.texture, commandBuffer: buffer,
                              bounds: CGRect(origin: .zero, size: target), colorSpace: colorSpace)

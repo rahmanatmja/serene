@@ -104,7 +104,10 @@ final class PhotoCaptureProcessor: NSObject, AVCapturePhotoCaptureDelegate {
 
         // Double exposure, shot 1: keep the photo and show it as a ghost.
         if holdForDouble, let data = processedData {
-            let ghost = RecipeRenderer.render(base, recipe: recipe, seed: 0)
+            var ghostRecipe = recipe
+            ghostRecipe.border = nil
+            ghostRecipe.stamp = nil
+            let ghost = RecipeRenderer.render(base, recipe: ghostRecipe, seed: 0)
             completion(.success(.held(data, makeThumbnail(ghost, size: 900) ?? UIImage())))
             return
         }

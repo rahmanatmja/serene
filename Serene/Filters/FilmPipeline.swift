@@ -203,6 +203,49 @@ enum FilmKernels {
     static let glow = load("serene_glow")
     static let highlightMask = load("serene_highlight_mask")
     static let double = load("serene_double")
+    static let zebra = load("serene_zebra")
+    static let peaking: CIKernel? = {
+        guard let lib = library else { return nil }
+        return try? CIKernel(functionName: "serene_peaking", fromMetalLibraryData: lib)
+    }()
+}
+
+/// Viewfinder helpers: zebra, focus peaking, histogram.
+enum PreviewAids {
+    static func zebra(_ img: CIImage, phase: CGFloat) -> CIImage {
+        FilmKernels.zebra?.apply(extent: img.extent, arguments: [img, Float(0.96), Float(phase)]) ?? img
+    }
+
+    static func peaking(_ img: CIImage) -> CIImage {
+        guard let k = FilmKernels.peaking else { return img }
+        return k.apply(extent: img.extent, roiCallback: { _, r in r.insetBy(dx: -2, dy: -2) },
+                       arguments: [img.clampedToExtent(), Float(0.12), CIVector(x: 1, y: 0.15, z: 0.15)])?
+            .cropped(to: img.extent) ?? img
+    }
+
+    /// 64-bin luminance histogram, normalised so the tallest bin is 1.
+    static func histogram(_ img: CIImage, context: CIContext) -> [Float]? {
+        let e = img.extent
+        guard e.width > 0 else { return nil }
+        let s = 160 / max(e.width, e.height)
+        let small = img.transformed(by: CGAffineTransform(scaleX: s, y: s))
+        let luma = small.applyingFilter("CIColorMatrix", parameters: [
+            "inputRVector": CIVector(x: 0.2126, y: 0.7152, z: 0.0722, w: 0),
+            "inputGVector": CIVector(x: 0.2126, y: 0.7152, z: 0.0722, w: 0),
+            "inputBVector": CIVector(x: 0.2126, y: 0.7152, z: 0.0722, w: 0),
+        ])
+        guard let h = CIFilter(name: "CIAreaHistogram", parameters: [
+            kCIInputImageKey: luma, kCIInputExtentKey: CIVector(cgRect: luma.extent),
+            "inputCount": 64, "inputScale": 1,
+        ])?.outputImage else { return nil }
+        var buf = [Float](repeating: 0, count: 64 * 4)
+        context.render(h, toBitmap: &buf, rowBytes: 64 * 16, bounds: CGRect(x: 0, y: 0, width: 64, height: 1),
+                       format: .RGBAf, colorSpace: nil)
+        var bins = (0..<64).map { buf[$0 * 4] }
+        let m = bins.max() ?? 0
+        if m > 0 { bins = bins.map { $0 / m } }
+        return bins
+    }
 }
 
 /// Bundled film-grain textures (tileable, see tools/make_grain.py).

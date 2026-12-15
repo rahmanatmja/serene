@@ -1,0 +1,147 @@
+import CoreImage
+import UIKit
+
+/// Photo borders: Polaroid, Instax, thin white, 35mm film strip (with sprocket holes).
+enum FilmBorder: String, CaseIterable, Identifiable, Codable {
+    case polaroid, instax, white, film35
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .polaroid: return "Polaroid"
+        case .instax: return "Instax"
+        case .white: return L("White")
+        case .film35: return "35mm"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .polaroid: return "square.bottomhalf.filled"
+        case .instax: return "rectangle.portrait.bottomhalf.filled"
+        case .white: return "square"
+        case .film35: return "film"
+        }
+    }
+
+    /// Margins as fractions of the photo's shorter side: (left/right, top, bottom).
+    private var margins: (side: CGFloat, top: CGFloat, bottom: CGFloat) {
+        switch self {
+        case .polaroid: return (0.06, 0.06, 0.28)
+        case .instax: return (0.065, 0.10, 0.25)
+        case .white: return (0.035, 0.035, 0.035)
+        case .film35: return (0.0, 0.17, 0.17)
+        }
+    }
+
+    private var paper: CIColor {
+        switch self {
+        case .polaroid: return CIColor(red: 0.955, green: 0.945, blue: 0.915)
+        case .instax: return CIColor(red: 0.975, green: 0.975, blue: 0.97)
+        case .white: return CIColor(red: 1, green: 1, blue: 1)
+        case .film35: return CIColor(red: 0.07, green: 0.055, blue: 0.045)
+        }
+    }
+
+    /// Wraps the photo in the border. `info` = text printed on the border (look name · date), if any.
+    func apply(to image: CIImage, info: String?) -> CIImage {
+        let photo = RecipeRenderer.normalized(image)
+        let e = photo.extent
+        let unit = min(e.width, e.height)
+        let m = margins
+        // film35 runs along the long side: strips above and below in landscape, beside it in portrait.
+        let portraitFilm = self == .film35 && e.height > e.width
+        let left = (portraitFilm ? m.top : m.side) * unit
+        let right = left
+        let top = (portraitFilm ? m.side : m.top) * unit
+        let bottom = (portraitFilm ? m.side : m.bottom) * unit
+        let canvas = CGRect(x: 0, y: 0, width: (e.width + left + right).rounded(),
+                            height: (e.height + top + bottom).rounded())
+
+        var out = CIImage(color: paper).cropped(to: canvas)
+        if self == .film35 {
+            out = sprockets(on: out, photo: e, portrait: portraitFilm, band: (portraitFilm ? left : top), unit: unit)
+        }
+        out = photo.transformed(by: CGAffineTransform(translationX: left.rounded(), y: bottom.rounded()))
+            .composited(over: out)
+
+        if let info, !info.isEmpty {
+            out = text(info, on: out, photo: e, left: left, bottom: bottom, top: top, portrait: portraitFilm, unit: unit)
+        }
+        return out.cropped(to: canvas)
+    }
+
+    // MARK: 35mm sprocket holes (one small tile, repeated).
+    private func sprockets(on base: CIImage, photo: CGRect, portrait: Bool, band: CGFloat, unit: CGFloat) -> CIImage {
+        let holeW = unit * 0.035, holeH = unit * 0.05, pitch = unit * 0.075
+        let tileSize = portrait ? CGSize(width: holeH * 1.0, height: pitch) : CGSize(width: pitch, height: holeH)
+        let fmt = UIGraphicsImageRendererFormat()
+        fmt.scale = 1
+        fmt.opaque = false
+        let tile = UIGraphicsImageRenderer(size: CGSize(width: ceil(tileSize.width), height: ceil(tileSize.height)),
+                                           format: fmt).image { ctx in
+            UIColor(white: 0.93, alpha: 1).setFill()
+            let r = portrait
+                ? CGRect(x: 0, y: (pitch - holeW) / 2, width: holeH, height: holeW)
+                : CGRect(x: (pitch - holeW) / 2, y: 0, width: holeW, height: holeH)
+            UIBezierPath(roundedRect: r, cornerRadius: holeW * 0.22).fill()
+        }
+        guard let cg = tile.cgImage else { return base }
+        let tiled = CIImage(cgImage: cg).applyingFilter("CIAffineTile",
+                                                         parameters: [kCIInputTransformKey: NSValue(cgAffineTransform: .identity)])
+        let canvas = base.extent
+        var out = base
+        if portrait {
+            for x in [band * 0.3, canvas.width - band * 0.3 - holeH] {
+                let strip = tiled.transformed(by: CGAffineTransform(translationX: x.rounded(), y: 0))
+                    .cropped(to: CGRect(x: x.rounded(), y: 0, width: ceil(holeH), height: canvas.height))
+                out = strip.composited(over: out)
+            }
+        } else {
+            for y in [band * 0.3, canvas.height - band * 0.3 - holeH] {
+                let strip = tiled.transformed(by: CGAffineTransform(translationX: 0, y: y.rounded()))
+                    .cropped(to: CGRect(x: 0, y: y.rounded(), width: canvas.width, height: ceil(holeH)))
+                out = strip.composited(over: out)
+            }
+        }
+        return out
+    }
+
+    // MARK: Text on the border
+    private func text(_ s: String, on base: CIImage, photo: CGRect, left: CGFloat, bottom: CGFloat, top: CGFloat,
+                      portrait: Bool, unit: CGFloat) -> CIImage {
+        let isFilm = self == .film35
+        let size = isFilm ? unit * 0.032 : (self == .white ? unit * 0.022 : unit * 0.042)
+        let color: UIColor = isFilm ? UIColor(red: 1, green: 0.55, blue: 0.15, alpha: 0.9)
+            : UIColor(white: 0.22, alpha: 0.85)
+        let font: UIFont = isFilm
+            ? UIFont.monospacedSystemFont(ofSize: size, weight: .semibold)
+            : (UIFont(name: "Noteworthy-Light", size: size) ?? UIFont.systemFont(ofSize: size, weight: .light))
+        let str = NSAttributedString(string: isFilm ? s.uppercased() : s,
+                                     attributes: [.font: font, .foregroundColor: color, .kern: size * 0.06])
+        let ts = str.size()
+        let fmt = UIGraphicsImageRendererFormat()
+        fmt.scale = 1
+        fmt.opaque = false
+        let img = UIGraphicsImageRenderer(size: CGSize(width: ceil(ts.width) + 2, height: ceil(ts.height) + 2),
+                                          format: fmt).image { _ in str.draw(at: CGPoint(x: 1, y: 1)) }
+        guard let cg = img.cgImage else { return base }
+        var t = CIImage(cgImage: cg)
+        let canvas = base.extent
+        var origin: CGPoint
+        if isFilm && portrait {
+            // Rotate to run along the left strip.
+            t = RecipeRenderer.normalized(t.oriented(.left))
+            origin = CGPoint(x: left * 0.62, y: canvas.height * 0.08)
+        } else if isFilm {
+            origin = CGPoint(x: canvas.width * 0.06, y: canvas.height - top * 0.62 - t.extent.height / 2)
+        } else if self == .white {
+            origin = CGPoint(x: canvas.width - left - t.extent.width, y: (bottom - t.extent.height) / 2)
+        } else {
+            // Polaroid / Instax: handwritten-style caption in the wide bottom margin.
+            origin = CGPoint(x: left + unit * 0.02, y: (bottom - t.extent.height) / 2)
+        }
+        return t.transformed(by: CGAffineTransform(translationX: origin.x.rounded(), y: origin.y.rounded()))
+            .composited(over: base)
+    }
+}

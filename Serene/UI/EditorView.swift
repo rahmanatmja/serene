@@ -26,6 +26,10 @@ final class EditorModel: ObservableObject {
     @Published var quarterTurns = 0 { didSet { schedule() } }
     @Published var straighten: Double = 0 { didSet { schedule() } }
     @Published var detecting = false
+    @Published var border: String? { didSet { schedule() } }
+    @Published var borderInfo = false { didSet { schedule() } }
+    private var captionDate = Date()
+    private var savedBorderText: String?
 
     private var input: PHContentEditingInput?
     private var importedData: (Data, String)?
@@ -42,6 +46,7 @@ final class EditorModel: ObservableObject {
     func load(_ source: EditSource) {
         switch source {
         case .asset(let asset):
+            captionDate = asset.creationDate ?? Date()
             asset.requestContentEditingInput(with: PhotoLibrary.editingOptions()) { input, _ in
                 self.queue.async {
                     guard let input, let url = input.fullSizeImageURL, let raw = CIImage(contentsOf: url) else {
@@ -79,6 +84,9 @@ final class EditorModel: ObservableObject {
             self.seed = recipe?.seed ?? Int.random(in: 0..<1000)
             self.quarterTurns = recipe?.quarterTurns ?? 0
             self.straighten = recipe?.straighten ?? 0
+            self.border = recipe?.border
+            self.savedBorderText = recipe?.borderText
+            self.borderInfo = recipe?.borderText != nil
             if let recipe {
                 self.look = FilmLook.find(recipe.lookID)
                 self.settings = recipe.settings
@@ -94,7 +102,9 @@ final class EditorModel: ObservableObject {
     var recipe: FilmRecipe {
         FilmRecipe(lookID: look.id, settings: settings, stamp: stamp, aspect: aspect, zoom: zoom, seed: seed,
                    quarterTurns: quarterTurns == 0 ? nil : quarterTurns,
-                   straighten: abs(straighten) < 0.05 ? nil : straighten)
+                   straighten: abs(straighten) < 0.05 ? nil : straighten,
+                   border: border,
+                   borderText: border != nil && borderInfo ? DateStamp.borderCaption(look: look.name, date: captionDate) : nil)
     }
 
     /// The photo being edited, small, for "create look from photo".
@@ -324,6 +334,19 @@ struct CropPanel: View {
             }
             .padding(.horizontal, 20)
 
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    borderChip(L("No border"), model.border == nil) { model.border = nil }
+                    ForEach(FilmBorder.allCases) { b in
+                        borderChip(b.label, model.border == b.rawValue) { model.border = b.rawValue }
+                    }
+                    if model.border != nil {
+                        borderChip(L("Look + date"), model.borderInfo) { model.borderInfo.toggle() }
+                    }
+                }
+                .padding(.horizontal, 16)
+            }
+
             HStack(spacing: 10) {
                 tool(L("Rotate"), "rotate.left") { model.rotate() }
                 tool(L("Auto"), model.detecting ? "hourglass" : "wand.and.stars") { model.autoStraighten() }
@@ -332,7 +355,17 @@ struct CropPanel: View {
             .padding(.horizontal, 16)
         }
         .padding(.vertical, 10)
-        .frame(height: 170)
+        .frame(height: 215)
+    }
+
+    private func borderChip(_ title: String, _ on: Bool, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 12, weight: .semibold))
+                .padding(.horizontal, 11).frame(height: 28)
+                .foregroundStyle(on ? Color.black : .white)
+                .background(Capsule().fill(on ? Color.white : Color.white.opacity(0.08)))
+        }
     }
 
     private func matches(_ a: Double?) -> Bool {

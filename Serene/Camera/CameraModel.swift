@@ -78,6 +78,26 @@ final class CameraModel: NSObject, ObservableObject {
         }
     }
     @Published private(set) var livePhotoSupported = false
+    /// Border for new photos (FilmBorder raw value) and whether to print look · date on it.
+    @Published var border: String? = UserDefaults.standard.string(forKey: "border") {
+        didSet { CameraModel.defaults.set(border, forKey: "border") }
+    }
+    @Published var borderInfo: Bool = (UserDefaults.standard.object(forKey: "borderInfo") as? Bool) ?? true {
+        didSet { CameraModel.defaults.set(borderInfo, forKey: "borderInfo") }
+    }
+    // Viewfinder aids
+    @Published var showZebra: Bool = UserDefaults.standard.bool(forKey: "showZebra") {
+        didSet { CameraModel.defaults.set(showZebra, forKey: "showZebra") }
+    }
+    @Published var showHistogram: Bool = UserDefaults.standard.bool(forKey: "showHistogram") {
+        didSet { CameraModel.defaults.set(showHistogram, forKey: "showHistogram") }
+    }
+    @Published var peaking: Bool = (UserDefaults.standard.object(forKey: "peaking") as? Bool) ?? true {
+        didSet { CameraModel.defaults.set(peaking, forKey: "peaking") }
+    }
+    @Published var histogram: [Float] = []
+    /// Peaking is drawn while focusing by hand.
+    var peakingActive: Bool { peaking && manualFocus != nil }
     @Published private(set) var isBursting = false
     /// First frame of a double exposure (shown as a ghost over the viewfinder).
     @Published private(set) var firstExposure: UIImage?
@@ -192,7 +212,7 @@ final class CameraModel: NSObject, ObservableObject {
 
     /// Focal length (35mm equivalent) for the current zoom, e.g. 24, 35, 77.
     var focalLength: Int {
-        position == .front ? 23 : Int((24 * zoomDisplay).rounded())
+        position == .front ? Int((23 * zoomDisplay).rounded()) : Int((24 * zoomDisplay).rounded())
     }
 
     // MARK: Capture
@@ -357,7 +377,12 @@ final class CameraModel: NSObject, ObservableObject {
 
         if position == .front {
             if let d = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .front) {
-                newStops = [Stop(mult: 1, device: d, factor: 1)]
+                // Like the native camera: 1x is a crop of the front sensor; the arrows button widens to the full sensor.
+                if d.maxAvailableVideoZoomFactor >= 1.25 {
+                    newStops = [Stop(mult: 0.8, device: d, factor: 1), Stop(mult: 1, device: d, factor: 1.25)]
+                } else {
+                    newStops = [Stop(mult: 1, device: d, factor: 1)]
+                }
             }
         } else if nativeLensesOnly {
             let physical: [(AVCaptureDevice.DeviceType, CGFloat)] = [
@@ -551,7 +576,7 @@ final class CameraModel: NSObject, ObservableObject {
         } else if device.isVirtualDevice {
             deviceZoom = z * oneXFactor
         } else {
-            deviceZoom = z / stop.mult
+            deviceZoom = stop.factor * z / stop.mult
         }
         deviceZoom = min(max(deviceZoom, device.minAvailableVideoZoomFactor), device.maxAvailableVideoZoomFactor)
         do {
@@ -660,6 +685,21 @@ final class CameraModel: NSObject, ObservableObject {
         look = newLook
         settings = newLook.defaults
         activePresetID = nil
+    }
+
+    /// Swipe on the viewfinder: previous / next look (favourites first, then all).
+    func stepLook(_ dir: Int) {
+        let favs = PresetStore.shared.favorites
+        var list = LookLibrary.shared.all
+        if !favs.isEmpty {
+            let favList = list.filter { favs.contains($0.id) }
+            if favList.count >= 2 { list = favList }
+        }
+        guard !list.isEmpty else { return }
+        let i = list.firstIndex { $0.id == look.id } ?? -dir
+        let next = list[((i + dir) % list.count + list.count) % list.count]
+        select(next)
+        toast = next.name
     }
 
     func apply(_ preset: UserPreset) {
@@ -1032,7 +1072,9 @@ final class CameraModel: NSObject, ObservableObject {
                                 stamp: dateStamp ? DateStamp.text() : nil,
                                 aspect: aspect,
                                 zoom: cropFactor > 1.01 ? Double(cropFactor) : nil,
-                                seed: effectSeed)
+                                seed: effectSeed,
+                                border: border,
+                                borderText: borderInfo && border != nil ? DateStamp.borderCaption(look: look.name) : nil)
         newEffectSeed()
         let mode = saveMode
         let wantRAW = proRAW && position == .back && !burst && !doubleExposure
