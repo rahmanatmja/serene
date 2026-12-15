@@ -39,7 +39,10 @@ jobs:
             -derivedDataPath build \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
             build 2>&1 | tee build.log | grep -E "error:|warning: unre|BUILD (SUCCEEDED|FAILED)" || true
-          test -d build/Build/Products/Release-iphoneos/Serene.app
+          # The .app folder exists even when compiling fails (resources are copied first),
+          # so check for the actual executable and the success line.
+          grep -q "BUILD SUCCEEDED" build.log
+          test -f build/Build/Products/Release-iphoneos/Serene.app/Serene
 
       - name: Show errors
         if: failure()
@@ -56,6 +59,7 @@ jobs:
         run: |
           mkdir -p Payload
           cp -R build/Build/Products/Release-iphoneos/Serene.app Payload/
+          test -f Payload/Serene.app/Serene
           zip -qry Serene.ipa Payload
 
       - name: Publish to dist branch (direct .ipa link, no redirect)

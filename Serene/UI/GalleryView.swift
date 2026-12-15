@@ -143,73 +143,11 @@ struct GalleryView: View {
                             ForEach(model.days) { day in
                             Section {
                             ForEach(day.items) { item in
-                                Color.white.opacity(0.06)
-                                    .aspectRatio(1, contentMode: .fit)
-                                    .overlay { AssetImage(asset: item.asset, size: CGSize(width: 360, height: 360), fill: true) }
-                                    .clipped()
-                                    .overlay(alignment: .topLeading) {
-                                        if item.asset.mediaSubtypes.contains(.photoLive) {
-                                            Image(systemName: "livephoto")
-                                                .font(.system(size: 11, weight: .semibold))
-                                                .foregroundStyle(.white)
-                                                .padding(5)
-                                                .shadow(radius: 2)
-                                        }
-                                    }
-                                    .overlay(alignment: .bottomLeading) {
-                                        if model.isFavorite(item) {
-                                            Image(systemName: "heart.fill")
-                                                .font(.system(size: 10))
-                                                .foregroundStyle(.white)
-                                                .padding(5)
-                                                .shadow(radius: 2)
-                                        }
-                                    }
-                                    .overlay(alignment: .bottomTrailing) {
-                                        if item.asset.mediaType == .video {
-                                            HStack(spacing: 3) {
-                                                Image(systemName: "play.fill").font(.system(size: 9))
-                                                Text(duration(item.asset.duration)).font(.system(size: 10, weight: .semibold))
-                                            }
-                                            .foregroundStyle(.white)
-                                            .padding(4)
-                                            .shadow(radius: 2)
-                                        }
-                                    }
-                                    .overlay {
-                                        if selecting {
-                                            ZStack(alignment: .topTrailing) {
-                                                Color.black.opacity(selected.contains(item.id) ? 0.3 : 0)
-                                                Image(systemName: selected.contains(item.id) ? "checkmark.circle.fill" : "circle")
-                                                    .font(.system(size: 20))
-                                                    .foregroundStyle(selected.contains(item.id) ? Color.yellow : .white)
-                                                    .shadow(radius: 2)
-                                                    .padding(6)
-                                            }
-                                        }
-                                    }
-                                    .contentShape(Rectangle())
-                                    .onTapGesture {
-                                        if selecting {
-                                            if selected.contains(item.id) { selected.remove(item.id) } else { selected.insert(item.id) }
-                                        } else {
-                                            viewing = item
-                                        }
-                                    }
-                                    .onLongPressGesture(minimumDuration: 0.4) {
-                                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                        selecting = true
-                                        selected.insert(item.id)
-                                    }
+                                cell(item)
                                     .id(item.id)
                             }
                             } header: {
-                                Text(day.title)
-                                    .font(.system(size: 13, weight: .semibold))
-                                    .foregroundStyle(.white)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .padding(.horizontal, 12).padding(.vertical, 8)
-                                    .background(.black.opacity(0.85))
+                                dayHeader(day.title)
                             }
                             }
                         }
@@ -295,6 +233,79 @@ struct GalleryView: View {
 }
 
 extension GalleryView {
+    func dayHeader(_ title: String) -> some View {
+        Text(title)
+            .font(.system(size: 13, weight: .semibold))
+            .foregroundStyle(.white)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 12).padding(.vertical, 8)
+            .background(.black.opacity(0.85))
+    }
+
+    /// One square in the grid.
+    @ViewBuilder
+    func cell(_ item: AssetItem) -> some View {
+        Color.white.opacity(0.06)
+            .aspectRatio(1, contentMode: .fit)
+            .overlay { AssetImage(asset: item.asset, size: CGSize(width: 360, height: 360), fill: true) }
+            .clipped()
+            .overlay(alignment: .topLeading) {
+                if item.asset.mediaSubtypes.contains(.photoLive) {
+                    Image(systemName: "livephoto")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .padding(5)
+                        .shadow(radius: 2)
+                }
+            }
+            .overlay(alignment: .bottomLeading) {
+                if model.isFavorite(item) {
+                    Image(systemName: "heart.fill")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.white)
+                        .padding(5)
+                        .shadow(radius: 2)
+                }
+            }
+            .overlay(alignment: .bottomTrailing) {
+                if item.asset.mediaType == .video {
+                    HStack(spacing: 3) {
+                        Image(systemName: "play.fill").font(.system(size: 9))
+                        Text(duration(item.asset.duration)).font(.system(size: 10, weight: .semibold))
+                    }
+                    .foregroundStyle(.white)
+                    .padding(4)
+                    .shadow(radius: 2)
+                }
+            }
+            .overlay {
+                if selecting {
+                    ZStack(alignment: .topTrailing) {
+                        Color.black.opacity(selected.contains(item.id) ? 0.3 : 0)
+                        Image(systemName: selected.contains(item.id) ? "checkmark.circle.fill" : "circle")
+                            .font(.system(size: 20))
+                            .foregroundStyle(selected.contains(item.id) ? Color.yellow : .white)
+                            .shadow(radius: 2)
+                            .padding(6)
+                    }
+                }
+            }
+            .contentShape(Rectangle())
+            .onTapGesture {
+                if selecting {
+                    if selected.contains(item.id) { selected.remove(item.id) } else { selected.insert(item.id) }
+                } else {
+                    viewing = item
+                }
+            }
+            .onLongPressGesture(minimumDuration: 0.4) {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                selecting = true
+                selected.insert(item.id)
+            }
+
+    }
+
     private var selectedItems: [AssetItem] { model.all.filter { selected.contains($0.id) } }
 
     private var selectionBar: some View {
