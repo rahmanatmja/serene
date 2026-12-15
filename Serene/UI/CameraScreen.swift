@@ -845,6 +845,13 @@ struct QuickPanel: View {
                     chip(L("Manual"), "dial.medium", camera.manualMode) { camera.manualMode.toggle() }
                 }
             }
+            if camera.position == .front {
+                section(L("Front camera")) {
+                    chip(L("Mirror"), "arrow.left.and.right.righttriangle.left.righttriangle.right", camera.mirrorFront) {
+                        camera.mirrorFront.toggle()
+                    }
+                }
+            }
             section(L("Viewfinder aids")) {
                 chip(L("Histogram"), "chart.bar.fill", camera.showHistogram) { camera.showHistogram.toggle() }
                 chip(L("Zebra"), "line.diagonal", camera.showZebra) { camera.showZebra.toggle() }

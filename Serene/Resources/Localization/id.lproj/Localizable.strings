@@ -147,3 +147,6 @@
 "damaged or incomplete LUT" = "LUT rusak atau tidak lengkap";
 "%d LUT(s) added, %d failed" = "%d LUT ditambahkan, %d gagal";
 "Import LUT" = "Impor LUT";
+"Front camera" = "Kamera depan";
+"Mirror" = "Cermin";
+"Mirror front camera" = "Cerminkan kamera depan";

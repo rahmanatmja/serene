@@ -78,6 +78,13 @@ final class CameraModel: NSObject, ObservableObject {
         }
     }
     @Published private(set) var livePhotoSupported = false
+    /// Front camera: save photos/videos mirrored (as seen in the preview) or as others see you.
+    @Published var mirrorFront: Bool = (UserDefaults.standard.object(forKey: "mirrorFront") as? Bool) ?? true {
+        didSet {
+            CameraModel.defaults.set(mirrorFront, forKey: "mirrorFront")
+            sessionQueue.async { self.fixConnections() }
+        }
+    }
     /// Border for new photos (FilmBorder raw value) and whether to print look · date on it.
     @Published var border: String? = UserDefaults.standard.string(forKey: "border") {
         didSet { CameraModel.defaults.set(border, forKey: "border") }
@@ -243,6 +250,7 @@ final class CameraModel: NSObject, ObservableObject {
     /// Rotation for photos/videos from how the phone is held (90 = portrait).
     private var captureAngle: CGFloat = 90
     private var recordAngle: CGFloat = 90
+    private var recordUnmirror = false
 
     /// An optical camera position the zoom can rest on (real lens, no crop).
     private struct Stop {
@@ -458,8 +466,13 @@ final class CameraModel: NSObject, ObservableObject {
     }
 
     private func fixConnections() {
-        let mirror = position == .front
-        for connection in [videoOutput.connection(with: .video), photoOutput.connection(with: .video)] {
+        let front = position == .front
+        // The preview is always a mirror; the saved photo follows the "Mirror front camera" option.
+        let pairs: [(AVCaptureConnection?, Bool)] = [
+            (videoOutput.connection(with: .video), front),
+            (photoOutput.connection(with: .video), front && mirrorFront),
+        ]
+        for (connection, mirror) in pairs {
             guard let c = connection else { continue }
             if c.isVideoRotationAngleSupported(90) { c.videoRotationAngle = 90 }
             if c.isVideoMirroringSupported {
@@ -861,12 +874,14 @@ final class CameraModel: NSObject, ObservableObject {
         isRecording = true
         recordingSeconds = 0
         let angle = outputAngle()
+        let unmirror = position == .front && !mirrorFront
         recordTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             self?.recordingSeconds += 1
         }
         videoQueue.async {
             self.recordFrame = 0
             self.recordAngle = angle
+            self.recordUnmirror = unmirror
             self.wantsRecording = true
         }
     }
@@ -1163,6 +1178,9 @@ extension CameraModel: AVCaptureVideoDataOutputSampleBufferDelegate, AVCaptureAu
 
         // Frames arrive portrait (90°). Rotate to how the phone was held when recording started.
         var frame = RecipeRenderer.normalized(image)
+        if recordUnmirror {
+            frame = RecipeRenderer.normalized(frame.transformed(by: CGAffineTransform(scaleX: -1, y: 1)))
+        }
         let delta = recordAngle - 90
         if abs(delta) > 0.5 {
             let e = frame.extent

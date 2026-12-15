@@ -40,6 +40,7 @@ struct SettingsSheet: View {
                     Toggle(L("Automatic macro"), isOn: $camera.macroEnabled)
                         .disabled(camera.nativeLensesOnly)
                     Toggle(L("Native lenses only"), isOn: $camera.nativeLensesOnly)
+                    Toggle(L("Mirror front camera"), isOn: $camera.mirrorFront)
                     Toggle("Apple ProRAW", isOn: $camera.proRAW)
                         .disabled(!camera.proRAWSupported)
                 } header: {
