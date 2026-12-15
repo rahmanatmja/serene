@@ -20,6 +20,7 @@ struct CameraScreen: View {
     @State private var focusToken = 0
     @State private var draggingExposure = false
     @State private var showTemp = false
+    @State private var showEV = false
     @State private var showSettings = false
     @State private var showGallery = false
     @State private var showLooks = false
@@ -166,7 +167,8 @@ struct CameraScreen: View {
                     FilmPreview(camera: camera)
                     CameraGestureLayer(
                         onTap: { p, s in
-                            if showTemp { withAnimation { showTemp = false }; return }
+                            if showLooks { showLooks = false; return }
+                            if showTemp || showEV { withAnimation { showTemp = false; showEV = false }; return }
                             focus(at: p, in: s, lock: false)
                         },
                         onLongPress: { p, s in focus(at: p, in: s, lock: true) },
@@ -300,8 +302,10 @@ struct CameraScreen: View {
                     Image(systemName: "ellipsis")
                         .font(.system(size: 17, weight: .bold))
                         .foregroundStyle(.white)
-                        .frame(width: 44, height: 36)
-                        .background(Capsule().fill(.black.opacity(0.3)))
+                        .frame(width: 44, height: 34)
+                        .background(Capsule().fill(.black.opacity(0.55)))
+                        .overlay(Capsule().stroke(.white.opacity(0.25), lineWidth: 0.5))
+                        .shadow(color: .black.opacity(0.5), radius: 4)
                         .contentShape(Rectangle())
                 }
             }
@@ -322,6 +326,27 @@ struct CameraScreen: View {
         VStack(spacing: 10) {
             Spacer()
             if camera.manualMode { manualBar }
+            if showEV {
+                HStack(spacing: 10) {
+                    Text("−2").font(.system(size: 11, weight: .semibold))
+                    Slider(value: Binding(
+                        get: { Double(camera.exposureBias) },
+                        set: { v in
+                            let snapped = Float((v * 10).rounded() / 10)
+                            if Int((snapped * 3).rounded()) != Int((camera.exposureBias * 3).rounded()) {
+                                UISelectionFeedbackGenerator().selectionChanged()
+                            }
+                            camera.setExposureBias(abs(snapped) < 0.05 ? 0 : snapped)
+                        }), in: -2...2)
+                        .tint(.yellow)
+                    Text("+2").font(.system(size: 11, weight: .semibold))
+                }
+                .foregroundStyle(.white)
+                .padding(.horizontal, 14).padding(.vertical, 8)
+                .background(Capsule().fill(.black.opacity(0.5)))
+                .padding(.horizontal, 36)
+                .transition(.opacity.combined(with: .move(edge: .bottom)))
+            }
             if showTemp {
                 HStack(spacing: 10) {
                     Image(systemName: "snowflake").font(.system(size: 12))
@@ -337,25 +362,26 @@ struct CameraScreen: View {
             }
             HStack(spacing: 8) {
                 Button {
-                    withAnimation(.easeOut(duration: 0.2)) { showTemp.toggle() }
+                    withAnimation(.easeOut(duration: 0.2)) { showTemp.toggle(); showEV = false }
                 } label: {
-                    pill {
+                    pill(active: showTemp || abs(camera.settings.temperature) > 0.02) {
                         Image(systemName: "thermometer.medium").font(.system(size: 15, weight: .semibold))
                     }
-                    .foregroundStyle(showTemp || abs(camera.settings.temperature) > 0.02 ? Color.black : .white)
-                    .background(Circle().fill(showTemp || abs(camera.settings.temperature) > 0.02 ? Color.white : .clear))
                 }
                 if camera.position == .back && camera.lensPresets.count > 1 {
                     lensButtons
                 }
-                Button { camera.resetExposure() } label: {
-                    pill(wide: true) {
-                        HStack(spacing: 6) {
-                            Image(systemName: "sun.max").font(.system(size: 14, weight: .semibold))
-                            Text(abs(camera.exposureBias) < 0.05 ? "0" : String(format: "%+.1f", camera.exposureBias))
-                                .font(.system(size: 15, weight: .semibold).monospacedDigit())
-                        }
+                pill(wide: true, active: showEV, activeColor: .yellow) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "plusminus.circle").font(.system(size: 14, weight: .semibold))
+                        Text(abs(camera.exposureBias) < 0.05 ? "0" : String(format: "%+.1f", camera.exposureBias))
+                            .font(.system(size: 15, weight: .semibold).monospacedDigit())
                     }
+                }
+                .onTapGesture { withAnimation(.easeOut(duration: 0.2)) { showEV.toggle(); showTemp = false } }
+                .onLongPressGesture(minimumDuration: 0.5) {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    camera.resetExposure()
                 }
             }
             .padding(.bottom, 14)
@@ -375,12 +401,12 @@ struct CameraScreen: View {
                         .font(.system(size: on ? 13 : 11, weight: .bold).monospacedDigit())
                         .foregroundStyle(on ? Color.yellow : .white)
                         .frame(width: on ? 38 : 30, height: on ? 38 : 30)
-                        .background(Circle().fill(.black.opacity(on ? 0.55 : 0.3)))
+                        .background(Circle().fill(.black.opacity(on ? 0.6 : 0.45)))
                 }
             }
         }
         .padding(3)
-        .background(Capsule().fill(.black.opacity(0.25)))
+        .background(Capsule().fill(.black.opacity(0.35)))
         .animation(.easeOut(duration: 0.15), value: active)
     }
 
@@ -487,12 +513,14 @@ struct CameraScreen: View {
         }
     }
 
-    private func pill<Content: View>(wide: Bool = false, @ViewBuilder _ content: () -> Content) -> some View {
+    private func pill<Content: View>(wide: Bool = false, active: Bool = false, activeColor: Color = .white,
+                                     @ViewBuilder _ content: () -> Content) -> some View {
         content()
-            .foregroundStyle(.white)
+            .foregroundStyle(active ? Color.black : .white)
             .frame(minWidth: 44, minHeight: 40)
             .padding(.horizontal, wide ? 12 : 2)
-            .background(Capsule().fill(.black.opacity(0.42)))
+            .background(Capsule().fill(active ? activeColor : Color.black.opacity(0.5)))
+            .overlay(Capsule().stroke(.white.opacity(active ? 0 : 0.18), lineWidth: 0.5))
     }
 
     private func focus(at p: CGPoint, in size: CGSize, lock: Bool) {
@@ -547,6 +575,29 @@ struct CameraScreen: View {
                 }
             }
             .disabled(camera.captureMode != .photo)
+            Button { camera.cycleBurst() } label: {
+                ZStack(alignment: .topTrailing) {
+                    icon("square.stack.3d.down.right", on: camera.burstShots > 0)
+                    if camera.burstShots > 0 {
+                        Text("\(camera.burstShots)")
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundStyle(.black)
+                            .padding(3)
+                            .background(Circle().fill(Color.yellow))
+                            .offset(x: -12, y: -2)
+                    }
+                }
+            }
+            .disabled(camera.captureMode != .photo)
+            if camera.livePhotoSupported {
+                Button {
+                    camera.livePhoto.toggle()
+                    camera.toast = camera.livePhoto ? L("Live Photo on") : L("Live Photo off")
+                } label: {
+                    icon(camera.livePhoto ? "livephoto" : "livephoto.slash", on: camera.livePhoto)
+                }
+                .disabled(camera.captureMode != .photo)
+            }
             Button {
                 camera.cycleFlash()
                 camera.toast = L(flashName)
@@ -679,6 +730,7 @@ struct CameraScreen: View {
     private func shoot() {
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         let willCaptureNow = camera.captureMode == .photo && camera.countdown == 0 && camera.timerSeconds == 0
+            && camera.burstShots == 0
         camera.shutter()
         if willCaptureNow {
             flash = true

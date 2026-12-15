@@ -19,7 +19,7 @@ enum GalleryFilter: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
-final class GalleryModel: ObservableObject {
+final class GalleryModel: NSObject, ObservableObject, PHPhotoLibraryChangeObserver {
     @Published private(set) var all: [AssetItem] = []
     @Published var filter: GalleryFilter = .all
     @Published var denied = false
@@ -34,7 +34,20 @@ final class GalleryModel: ObservableObject {
         }
     }
 
+    private var observing = false
+
+    deinit { if observing { PHPhotoLibrary.shared().unregisterChangeObserver(self) } }
+
+    /// Photos changed (e.g. deleted in the Photos app) → refresh.
+    func photoLibraryDidChange(_ changeInstance: PHChange) {
+        DispatchQueue.main.async { self.load() }
+    }
+
     func load() {
+        if !observing {
+            observing = true
+            PHPhotoLibrary.shared().register(self)
+        }
         PhotoLibrary.shared.authorize { ok in
             let assets = ok ? PhotoLibrary.shared.albumAssets() : []
             DispatchQueue.main.async {
@@ -47,6 +60,11 @@ final class GalleryModel: ObservableObject {
     }
 
     func isFavorite(_ item: AssetItem) -> Bool { favorites.contains(item.id) }
+
+    func setFavorite(_ items: [AssetItem], _ on: Bool) {
+        for i in items { if on { favorites.insert(i.id) } else { favorites.remove(i.id) } }
+        PhotoLibrary.shared.setFavorite(items.map(\.asset), on) { _ in }
+    }
 
     func toggleFavorite(_ item: AssetItem) {
         let on = !favorites.contains(item.id)
@@ -69,6 +87,8 @@ struct GalleryView: View {
     @State private var pickerItem: PhotosPickerItem?
     @State private var importing: ImportedPhoto?
     @State private var loadingImport = false
+    @State private var selecting = false
+    @State private var selected: Set<String> = []
 
     private let columns = Array(repeating: GridItem(.flexible(), spacing: 2), count: 3)
 
@@ -113,8 +133,31 @@ struct GalleryView: View {
                                             .shadow(radius: 2)
                                         }
                                     }
+                                    .overlay {
+                                        if selecting {
+                                            ZStack(alignment: .topTrailing) {
+                                                Color.black.opacity(selected.contains(item.id) ? 0.3 : 0)
+                                                Image(systemName: selected.contains(item.id) ? "checkmark.circle.fill" : "circle")
+                                                    .font(.system(size: 20))
+                                                    .foregroundStyle(selected.contains(item.id) ? Color.yellow : .white)
+                                                    .shadow(radius: 2)
+                                                    .padding(6)
+                                            }
+                                        }
+                                    }
                                     .contentShape(Rectangle())
-                                    .onTapGesture { viewing = item }
+                                    .onTapGesture {
+                                        if selecting {
+                                            if selected.contains(item.id) { selected.remove(item.id) } else { selected.insert(item.id) }
+                                        } else {
+                                            viewing = item
+                                        }
+                                    }
+                                    .onLongPressGesture(minimumDuration: 0.4) {
+                                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                        selecting = true
+                                        selected.insert(item.id)
+                                    }
                                     .id(item.id)
                             }
                         }
@@ -127,7 +170,9 @@ struct GalleryView: View {
                 }
             }
             .safeAreaInset(edge: .bottom) {
-                if !model.denied && !model.all.isEmpty {
+                if selecting {
+                    selectionBar
+                } else if !model.denied && !model.all.isEmpty {
                     Picker("", selection: $model.filter) {
                         ForEach(GalleryFilter.allCases) { f in Text(L(f.rawValue)).tag(f) }
                     }
@@ -147,6 +192,12 @@ struct GalleryView: View {
                     Button { onClose() } label: { Image(systemName: "camera") }
                 }
                 ToolbarItemGroup(placement: .primaryAction) {
+                    if !model.all.isEmpty {
+                        Button(selecting ? L("Done") : L("Select")) {
+                            selecting.toggle()
+                            selected = []
+                        }
+                    }
                     PhotosPicker(selection: $pickerItem, matching: .images, photoLibrary: .shared()) {
                         Image(systemName: "plus")
                     }
@@ -157,6 +208,7 @@ struct GalleryView: View {
             }
         }
         .onAppear { model.load() }
+        .onChange(of: model.all.map(\.id)) { _, ids in selected.formIntersection(ids) }
         .onChange(of: pickerItem) { _, item in
             guard let item else { return }
             loadingImport = true
@@ -180,6 +232,40 @@ struct GalleryView: View {
     }
 }
 
+extension GalleryView {
+    private var selectedItems: [AssetItem] { model.all.filter { selected.contains($0.id) } }
+
+    private var selectionBar: some View {
+        let items = selectedItems
+        let allFav = !items.isEmpty && items.allSatisfy { model.isFavorite($0) }
+        return HStack {
+            Button {
+                model.setFavorite(items, !allFav)
+            } label: { Image(systemName: allFav ? "heart.slash" : "heart") }
+            .disabled(items.isEmpty)
+            Spacer()
+            Text(items.isEmpty ? L("Select photos") : LF("%d selected", items.count))
+                .font(.system(size: 14, weight: .semibold))
+            Spacer()
+            Button(role: .destructive) {
+                PhotoLibrary.shared.delete(items.map(\.asset)) { ok in
+                    if ok {
+                        selected = []
+                        selecting = false
+                        model.load()
+                    }
+                }
+            } label: { Image(systemName: "trash") }
+            .disabled(items.isEmpty)
+        }
+        .font(.system(size: 20))
+        .foregroundStyle(.white)
+        .padding(.horizontal, 30)
+        .padding(.vertical, 14)
+        .background(.ultraThinMaterial)
+    }
+}
+
 private func duration(_ t: TimeInterval) -> String {
     let s = Int(t.rounded())
     return String(format: "%d:%02d", s / 60, s % 60)
@@ -188,7 +274,9 @@ private func duration(_ t: TimeInterval) -> String {
 /// Plays a video asset from the library.
 struct AssetVideo: View {
     let asset: PHAsset
+    var active: Bool = true
     @State private var player: AVPlayer?
+    @State private var loopToken: NSObjectProtocol?
 
     var body: some View {
         ZStack {
@@ -204,10 +292,24 @@ struct AssetVideo: View {
             o.version = .current
             PHImageManager.default().requestPlayerItem(forVideo: asset, options: o) { item, _ in
                 guard let item else { return }
-                DispatchQueue.main.async { player = AVPlayer(playerItem: item) }
+                DispatchQueue.main.async {
+                    let p = AVPlayer(playerItem: item)
+                    player = p
+                    // Autoplay + loop.
+                    loopToken = NotificationCenter.default.addObserver(
+                        forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main) { _ in
+                        p.seek(to: .zero)
+                        p.play()
+                    }
+                    if active { p.play() }
+                }
             }
         }
-        .onDisappear { player?.pause() }
+        .onChange(of: active) { _, on in if on { player?.play() } else { player?.pause() } }
+        .onDisappear {
+            player?.pause()
+            if let loopToken { NotificationCenter.default.removeObserver(loopToken) }
+        }
     }
 }
 
@@ -262,16 +364,18 @@ struct PhotoViewer: View {
     @State private var busy = false
     @State private var toast: String?
 
-    private var current: AssetItem? { items.first { $0.id == selection } }
+    /// Live list from the gallery, so deletions elsewhere show up here too.
+    private var liveItems: [AssetItem] { gallery.loaded ? gallery.items : items }
+    private var current: AssetItem? { liveItems.first { $0.id == selection } }
 
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
             TabView(selection: $selection) {
-                ForEach(items) { item in
+                ForEach(liveItems) { item in
                     Group {
                         if item.asset.mediaType == .video {
-                            AssetVideo(asset: item.asset)
+                            AssetVideo(asset: item.asset, active: selection == item.id)
                         } else {
                             ZoomableAsset(asset: item.asset, version: versions[item.id] ?? 0)
                         }
@@ -345,6 +449,9 @@ struct PhotoViewer: View {
         }
         .onAppear { selection = start.id }
         .onChange(of: selection) { _, _ in loadRecipe() }
+        .onChange(of: liveItems.map(\.id)) { _, ids in
+            if ids.isEmpty { dismiss() } else if !ids.contains(selection) { selection = ids.last ?? "" }
+        }
         .fullScreenCover(item: $editing) { item in
             EditorView(source: .asset(item.asset)) {
                 versions[item.id, default: 0] += 1

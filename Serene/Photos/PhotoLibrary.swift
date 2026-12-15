@@ -253,9 +253,40 @@ final class PhotoLibrary {
     private let renderContext = CIContext(options: [.cacheIntermediates: false])
 
     func delete(_ asset: PHAsset, completion: @escaping (Bool) -> Void) {
+        delete([asset], completion: completion)
+    }
+
+    func delete(_ assets: [PHAsset], completion: @escaping (Bool) -> Void) {
         PHPhotoLibrary.shared().performChanges({
-            PHAssetChangeRequest.deleteAssets([asset] as NSArray)
+            PHAssetChangeRequest.deleteAssets(assets as NSArray)
         }) { ok, _ in DispatchQueue.main.async { completion(ok) } }
+    }
+
+    func setFavorite(_ assets: [PHAsset], _ on: Bool, completion: @escaping (Bool) -> Void) {
+        PHPhotoLibrary.shared().performChanges({
+            for a in assets { PHAssetChangeRequest(for: a).isFavorite = on }
+        }, completionHandler: { ok, _ in DispatchQueue.main.async { completion(ok) } })
+    }
+
+    /// Live Photo: still + paired movie (both carry the same content identifier).
+    func saveLive(photo: Data, photoUTI: String, movie: URL,
+                  completion: @escaping (Result<Void, Error>) -> Void) {
+        authorize { ok in
+            guard ok else { completion(.failure(LibraryError.notAllowed)); return }
+            do {
+                _ = try self.create { req in
+                    let p = PHAssetResourceCreationOptions()
+                    p.uniformTypeIdentifier = photoUTI
+                    req.addResource(with: .photo, data: photo, options: p)
+                    let m = PHAssetResourceCreationOptions()
+                    m.shouldMoveFile = true
+                    req.addResource(with: .pairedVideo, fileURL: movie, options: m)
+                }
+                completion(.success(()))
+            } catch {
+                completion(.failure(error))
+            }
+        }
     }
 
     // MARK: Images
@@ -270,7 +301,8 @@ final class PhotoLibrary {
     }
 
     func latestThumbnail(completion: @escaping (UIImage?) -> Void) {
-        guard isAuthorized, let first = albumAssets().first else { completion(nil); return }
-        thumbnail(for: first, size: CGSize(width: 200, height: 200), completion: completion)
+        // albumAssets() is oldest → newest, so the latest is the last one.
+        guard isAuthorized, let latest = albumAssets().last else { completion(nil); return }
+        thumbnail(for: latest, size: CGSize(width: 200, height: 200), completion: completion)
     }
 }

@@ -43,6 +43,8 @@ final class PhotoCaptureProcessor: NSObject, AVCapturePhotoCaptureDelegate {
     private var processedData: Data?
     private var rawData: Data?
     private var captureError: Error?
+    private var liveMovie: URL?
+    private var liveID: String?
 
     init(recipe: FilmRecipe, mode: SaveMode, context: CIContext, queue: DispatchQueue,
          doubleFirst: Data? = nil, holdForDouble: Bool = false,
@@ -62,7 +64,17 @@ final class PhotoCaptureProcessor: NSObject, AVCapturePhotoCaptureDelegate {
             rawData = photo.fileDataRepresentation()
         } else {
             processedData = photo.fileDataRepresentation()
+            if let apple = photo.metadata[kCGImagePropertyMakerAppleDictionary as String] as? [String: Any],
+               let id = apple["17"] as? String {
+                liveID = id
+            }
         }
+    }
+
+    func photoOutput(_ output: AVCapturePhotoOutput, didFinishProcessingLivePhotoToMovieFileAt outputFileURL: URL,
+                     duration: CMTime, photoDisplayTime: CMTime, resolvedSettings: AVCaptureResolvedPhotoSettings,
+                     error: Error?) {
+        if error == nil { liveMovie = outputFileURL }
     }
 
     func photoOutput(_ output: AVCapturePhotoOutput, didFinishCaptureFor resolvedSettings: AVCaptureResolvedPhotoSettings,
@@ -126,6 +138,35 @@ final class PhotoCaptureProcessor: NSObject, AVCapturePhotoCaptureDelegate {
             }
         }
 
+        // Live Photo: filtered still (JPEG with the shared identifier) + filtered movie.
+        if let movie = liveMovie, let id = liveID, doubleFirst == nil {
+            var liveProps = props
+            var apple = liveProps[kCGImagePropertyMakerAppleDictionary as String] as? [String: Any] ?? [:]
+            apple["17"] = id
+            liveProps[kCGImagePropertyMakerAppleDictionary as String] = apple
+            guard let cg = context.createCGImage(filtered, from: filtered.extent, format: .RGBA8, colorSpace: colorSpace),
+                  let jpeg = Self.jpeg(cg, properties: liveProps) else {
+                completion(.failure(CaptureError.renderFailed)); return
+            }
+            LiveMovieFilter(source: movie, look: FilmLook.find(recipe.lookID), settings: recipe.settings,
+                            seed: recipe.seed ?? 0, context: context).run { url in
+                try? FileManager.default.removeItem(at: movie)
+                guard let url else {
+                    // Movie failed: keep at least the photo.
+                    PhotoLibrary.shared.saveBaked(jpeg, uti: "public.jpeg", completion: finish)
+                    return
+                }
+                PhotoLibrary.shared.saveLive(photo: jpeg, photoUTI: "public.jpeg", movie: url) { result in
+                    if case .failure = result {
+                        PhotoLibrary.shared.saveBaked(jpeg, uti: "public.jpeg", completion: finish)
+                    } else {
+                        finish(result)
+                    }
+                }
+            }
+            return
+        }
+
         switch doubleFirst != nil ? SaveMode.bake : mode {
         case .bake:
             guard let heic = context.heifRepresentation(of: final, format: .RGBA8, colorSpace: colorSpace, options: quality) else {
@@ -146,6 +187,15 @@ final class PhotoCaptureProcessor: NSObject, AVCapturePhotoCaptureDelegate {
                 completion(.failure(CaptureError.noData))
             }
         }
+    }
+
+    private static func jpeg(_ cg: CGImage, properties: [String: Any]) -> Data? {
+        let data = NSMutableData()
+        guard let dest = CGImageDestinationCreateWithData(data, "public.jpeg" as CFString, 1, nil) else { return nil }
+        var p = properties
+        p[kCGImageDestinationLossyCompressionQuality as String] = 0.92
+        CGImageDestinationAddImage(dest, cg, p as CFDictionary)
+        return CGImageDestinationFinalize(dest) ? data as Data : nil
     }
 
     private func makeThumbnail(_ image: CIImage, size: CGFloat = 200) -> UIImage? {

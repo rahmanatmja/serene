@@ -119,3 +119,13 @@
 "All" = "Semua";
 "Favorites" = "Favorit";
 "Videos" = "Video";
+
+/* v1.4 */
+"Burst off" = "Burst mati";
+"Burst: %d photos" = "Burst: %d foto";
+"Live Photo on" = "Live Photo nyala";
+"Live Photo off" = "Live Photo mati";
+"Done" = "Selesai";
+"Select" = "Pilih";
+"Select photos" = "Pilih foto";
+"%d selected" = "%d dipilih";

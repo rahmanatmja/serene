@@ -1,5 +1,6 @@
 import AVFoundation
 import CoreMotion
+import Photos
 import CoreImage
 import UIKit
 
@@ -66,6 +67,17 @@ final class CameraModel: NSObject, ObservableObject {
     @Published private(set) var exposureBias: Float = 0
     @Published private(set) var countdown: Int = 0
     @Published private(set) var burstCount = 0
+    /// Shots per shutter tap: 0 = single, 3 / 5 / 10 = burst.
+    @Published var burstShots: Int = UserDefaults.standard.integer(forKey: "burstShots") {
+        didSet { CameraModel.defaults.set(burstShots, forKey: "burstShots") }
+    }
+    @Published var livePhoto: Bool = UserDefaults.standard.bool(forKey: "livePhoto") {
+        didSet {
+            CameraModel.defaults.set(livePhoto, forKey: "livePhoto")
+            sessionQueue.async { self.configureLive() }
+        }
+    }
+    @Published private(set) var livePhotoSupported = false
     @Published private(set) var isBursting = false
     /// First frame of a double exposure (shown as a ghost over the viewfinder).
     @Published private(set) var firstExposure: UIImage?
@@ -199,6 +211,13 @@ final class CameraModel: NSObject, ObservableObject {
     private var biasStart: Float = 0
     private var countdownTimer: Timer?
     private var burstTimer: Timer?
+    private var burstLimit = 30
+    private let metadataOutput = AVCaptureMetadataOutput()
+    private let metadataQueue = DispatchQueue(label: "serene.faces")
+    private var lastFaceUpdate = Date.distantPast
+    /// Tapping to focus pauses face tracking for a few seconds.
+    private var userFocusAt = Date.distantPast
+    private var observingLibrary = false
     private var firstExposureData: Data?
     private let motion = CMMotionManager()
     /// Rotation for photos/videos from how the phone is held (90 = portrait).
@@ -261,6 +280,10 @@ final class CameraModel: NSObject, ObservableObject {
     // MARK: Lifecycle
     func start() {
         startMotion()
+        if !observingLibrary {
+            observingLibrary = true
+            PHPhotoLibrary.shared().register(self)
+        }
         let status = AVCaptureDevice.authorizationStatus(for: .video)
         permission = status
         switch status {
@@ -317,6 +340,13 @@ final class CameraModel: NSObject, ObservableObject {
             photoOutput.maxPhotoQualityPrioritization = .quality
         }
         audioOutput.setSampleBufferDelegate(self, queue: videoQueue)
+        if session.canAddOutput(metadataOutput) {
+            session.addOutput(metadataOutput)
+            metadataOutput.setMetadataObjectsDelegate(self, queue: metadataQueue)
+            if metadataOutput.availableMetadataObjectTypes.contains(.face) {
+                metadataOutput.metadataObjectTypes = [.face]
+            }
+        }
         session.commitConfiguration()
     }
 
@@ -392,6 +422,7 @@ final class CameraModel: NSObject, ObservableObject {
         applySwitchingBehavior(newDevice)
         configureRAW()
         configurePhotoDimensions()
+        configureLive()
         readManualRanges(newDevice)
         let flash = newDevice.hasFlash
         DispatchQueue.main.async {
@@ -538,6 +569,7 @@ final class CameraModel: NSObject, ObservableObject {
     // MARK: Focus / exposure
     /// Tap: focus + expose at a point (continuous), resets lock and bias.
     func focus(at devicePoint: CGPoint) {
+        userFocusAt = Date()
         sessionQueue.async {
             guard let device = self.device, (try? device.lockForConfiguration()) != nil else { return }
             if device.isFocusPointOfInterestSupported {
@@ -591,6 +623,27 @@ final class CameraModel: NSObject, ObservableObject {
             device.unlockForConfiguration()
             DispatchQueue.main.async { self.exposureBias = b }
         }
+    }
+
+    /// EV dial (tap the exposure button).
+    func setExposureBias(_ value: Float) {
+        sessionQueue.async {
+            guard let device = self.device, (try? device.lockForConfiguration()) != nil else { return }
+            let b = min(max(value, max(device.minExposureTargetBias, -3)), min(device.maxExposureTargetBias, 3))
+            device.setExposureTargetBias(b, completionHandler: nil)
+            device.unlockForConfiguration()
+            DispatchQueue.main.async { self.exposureBias = b }
+        }
+    }
+
+    func cycleBurst() {
+        switch burstShots {
+        case 0: burstShots = 3
+        case 3: burstShots = 5
+        case 5: burstShots = 10
+        default: burstShots = 0
+        }
+        toast = burstShots == 0 ? L("Burst off") : LF("Burst: %d photos", burstShots)
     }
 
     func resetExposure() {
@@ -701,6 +754,7 @@ final class CameraModel: NSObject, ObservableObject {
         fixConnections()
         configureRAW()
         configurePhotoDimensions()
+        configureLive()
         applyTotalZoom(totalZoom)
     }
 
@@ -821,12 +875,17 @@ final class CameraModel: NSObject, ObservableObject {
                 if self.countdown <= 0 {
                     t.invalidate()
                     self.countdownTimer = nil
-                    self.capture()
+                    self.fire()
                 }
             }
         } else {
-            capture()
+            fire()
         }
+    }
+
+    /// One shot, or a burst of `burstShots`.
+    private func fire() {
+        if burstShots > 0 && !doubleExposure { startBurst(limit: burstShots) } else { capture() }
     }
 
     func cancelCountdown() {
@@ -836,13 +895,14 @@ final class CameraModel: NSObject, ObservableObject {
     }
 
     // MARK: Burst (hold the shutter)
-    func startBurst() {
+    func startBurst(limit: Int = 30) {
         guard captureMode == .photo, !isBursting, !doubleExposure else { return }
         isBursting = true
         burstCount = 0
-        burstTimer = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { [weak self] _ in
+        burstLimit = limit
+        burstTimer = Timer.scheduledTimer(withTimeInterval: 0.18, repeats: true) { [weak self] _ in
             guard let self else { return }
-            if self.burstCount >= 30 { self.stopBurst(); return }
+            if self.burstCount >= self.burstLimit { self.stopBurst(); return }
             if self.inFlight.count < 4 { self.capture(burst: true) }
         }
     }
@@ -930,6 +990,17 @@ final class CameraModel: NSObject, ObservableObject {
         }
     }
 
+    private func configureLive() {
+        let supported = photoOutput.isLivePhotoCaptureSupported
+        let want = supported && livePhoto && captureMode == .photo
+        if photoOutput.isLivePhotoCaptureEnabled != want {
+            session.beginConfiguration()
+            photoOutput.isLivePhotoCaptureEnabled = want
+            session.commitConfiguration()
+        }
+        DispatchQueue.main.async { self.livePhotoSupported = supported }
+    }
+
     /// 12MP (default) or the largest size the camera offers (48MP on the main lens).
     private func configurePhotoDimensions() {
         guard let d = device else { return }
@@ -994,6 +1065,10 @@ final class CameraModel: NSObject, ObservableObject {
                 photoSettings.maxPhotoDimensions = self.photoOutput.maxPhotoDimensions
             }
             if self.photoOutput.supportedFlashModes.contains(flash) { photoSettings.flashMode = flash }
+            if self.photoOutput.isLivePhotoCaptureEnabled && !burst && !isDouble && photoSettings.rawPhotoPixelFormatType == 0 {
+                photoSettings.livePhotoMovieFileURL = FileManager.default.temporaryDirectory
+                    .appendingPathComponent("live-src-\(photoSettings.uniqueID).mov")
+            }
             if let c = self.photoOutput.connection(with: .video), c.isVideoRotationAngleSupported(angle) {
                 c.videoRotationAngle = angle
             }
@@ -1080,5 +1155,43 @@ extension CameraModel: AVCaptureVideoDataOutputSampleBufferDelegate, AVCaptureAu
         let filtered = FilmPipeline.apply(frame, look: look, settings: settings,
                                           grainSeed: CGFloat(recordFrame % 211) * 37, effectSeed: effectSeed)
         recorder?.appendVideo(filtered, at: time)
+    }
+}
+
+// MARK: Faces → exposure & focus (like the native camera: a face in a dark/bright scene is exposed properly)
+extension CameraModel: AVCaptureMetadataOutputObjectsDelegate {
+    func metadataOutput(_ output: AVCaptureMetadataOutput, didOutput objects: [AVMetadataObject],
+                        from connection: AVCaptureConnection) {
+        guard Date().timeIntervalSince(lastFaceUpdate) > 0.5,
+              Date().timeIntervalSince(userFocusAt) > 4,
+              let face = objects.compactMap({ $0 as? AVMetadataFaceObject })
+                .max(by: { $0.bounds.width * $0.bounds.height < $1.bounds.width * $1.bounds.height }) else { return }
+        lastFaceUpdate = Date()
+        let p = CGPoint(x: face.bounds.midX, y: face.bounds.midY)
+        sessionQueue.async {
+            guard let d = self.device else { return }
+            var locked = false, manual = false
+            DispatchQueue.main.sync {
+                locked = self.aeafLocked
+                manual = self.manualISO != nil || self.manualShutter != nil
+            }
+            guard !locked, !manual, (try? d.lockForConfiguration()) != nil else { return }
+            if d.isExposurePointOfInterestSupported, d.isExposureModeSupported(.continuousAutoExposure) {
+                d.exposurePointOfInterest = p
+                d.exposureMode = .continuousAutoExposure
+            }
+            if d.isFocusPointOfInterestSupported, d.isFocusModeSupported(.continuousAutoFocus), self.manualFocus == nil {
+                d.focusPointOfInterest = p
+                d.focusMode = .continuousAutoFocus
+            }
+            d.unlockForConfiguration()
+        }
+    }
+}
+
+// MARK: Library changes (deleted in Photos → thumbnail updates)
+extension CameraModel: PHPhotoLibraryChangeObserver {
+    func photoLibraryDidChange(_ changeInstance: PHChange) {
+        DispatchQueue.main.async { self.refreshThumbnail() }
     }
 }
