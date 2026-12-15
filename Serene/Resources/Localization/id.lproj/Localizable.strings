@@ -92,3 +92,30 @@
 "Zoom in" = "Perbesar";
 "Photo" = "Foto";
 "Tap to focus, hold to lock AE/AF, drag up/down to change brightness, pinch to zoom.\n\nFull screen: the preview fills the screen and the photo is exactly what you see.\n\nDigital zoom — Frame: the preview stays wide and a frame shows what will be captured. Zoom in: the preview zooms in." = "Tap untuk fokus, tahan untuk kunci AE/AF, geser atas/bawah untuk mengatur terang, cubit untuk zoom.\n\nLayar penuh: preview memenuhi layar dan foto sama persis dengan yang terlihat.\n\nZoom digital — Bingkai: preview tetap lebar dan bingkai menunjukkan area yang terfoto. Perbesar: preview ikut membesar.";
+
+/* v1.3 */
+"%d LUTs added" = "%d LUT ditambahkan";
+"%d fps is not available at this resolution" = "%d fps tidak tersedia di resolusi ini";
+"%d photos saved" = "%d foto tersimpan";
+"Auto" = "Otomatis";
+"Bloom" = "Bloom";
+"CINEMATIC" = "SINEMATIK";
+"Cinematic" = "Sinematik";
+"Could not read that photo" = "Foto tidak bisa dibaca";
+"Crop" = "Potong";
+"DOUBLE 1/2" = "GANDA 1/2";
+"DOUBLE 2/2" = "GANDA 2/2";
+"Double exposure" = "Eksposur ganda";
+"Dust" = "Debu";
+"Film burn" = "Film terbakar";
+"First exposure taken — now take the second" = "Jepretan pertama tersimpan — sekarang ambil yang kedua";
+"From photo" = "Dari foto";
+"Look \"%@\" created from your photo" = "Look \"%@\" dibuat dari fotomu";
+"Manual" = "Manual";
+"No horizon found" = "Garis horizon tidak ditemukan";
+"Original" = "Asli";
+"Rotate" = "Putar";
+"Scratches" = "Goresan";
+"All" = "Semua";
+"Favorites" = "Favorit";
+"Videos" = "Video";
