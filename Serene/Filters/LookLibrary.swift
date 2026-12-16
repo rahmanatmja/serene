@@ -40,10 +40,21 @@ final class LookLibrary: ObservableObject {
                 FilmLook(id: "user:" + url.lastPathComponent,
                          name: url.deletingPathExtension().lastPathComponent,
                          kind: .imported, lutName: nil, lutFile: url,
-                         defaults: FilmSettings(grain: 0.2, vignette: 0.15))
+                         defaults: Self.sidecarDefaults(for: url))
             }
         if Thread.isMainThread { imported = looks } else { DispatchQueue.main.sync { self.imported = looks } }
         computeSwatches(looks)
+    }
+
+    /// Looks made in the look builder keep their texture settings next to the .cube ("Name.serene.json").
+    static func sidecarURL(for cube: URL) -> URL {
+        cube.deletingPathExtension().appendingPathExtension("serene.json")
+    }
+
+    static func sidecarDefaults(for cube: URL) -> FilmSettings {
+        if let d = try? Data(contentsOf: sidecarURL(for: cube)),
+           let s = try? JSONDecoder().decode(FilmSettings.self, from: d) { return s }
+        return FilmSettings(grain: 0.2, vignette: 0.15)
     }
 
     func find(_ id: String) -> FilmLook {
@@ -54,7 +65,7 @@ final class LookLibrary: ObservableObject {
             let url = folder.appendingPathComponent(String(id.dropFirst(5)))
             if FileManager.default.fileExists(atPath: url.path) {
                 return FilmLook(id: id, name: url.deletingPathExtension().lastPathComponent, kind: .imported,
-                                lutName: nil, lutFile: url, defaults: FilmSettings(grain: 0.2, vignette: 0.15))
+                                lutName: nil, lutFile: url, defaults: Self.sidecarDefaults(for: url))
             }
         }
         return FilmLook.natural
@@ -106,6 +117,7 @@ final class LookLibrary: ObservableObject {
     func delete(_ look: FilmLook) {
         guard look.kind == .imported, let url = look.lutFile else { return }
         try? FileManager.default.removeItem(at: url)
+        try? FileManager.default.removeItem(at: Self.sidecarURL(for: url))
         LUTStore.shared.forget(look.id)
         reload()
     }

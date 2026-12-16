@@ -295,7 +295,8 @@ struct EditorView: View {
             switch tab {
             case .adjust:
                 AdjustPanel(settings: $model.settings, lookID: model.look.id, onReset: model.reset,
-                            showPortrait: model.hasDepth)
+                            showPortrait: model.hasDepth,
+                            onCreatedLook: { model.select($0) })
             case .crop:
                 CropPanel(model: model)
             case .look:

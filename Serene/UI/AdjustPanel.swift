@@ -6,6 +6,8 @@ struct AdjustPanel: View {
     var onReset: () -> Void
     /// Show the background-blur row (photo has depth / portrait mode is on).
     var showPortrait: Bool = false
+    /// Called with a look made by "Save as look" (so the caller can switch to it).
+    var onCreatedLook: ((FilmLook) -> Void)? = nil
 
     private struct Row: Identifiable {
         let id: String
@@ -47,6 +49,9 @@ struct AdjustPanel: View {
     @State private var selected = "intensity"
     @State private var naming = false
     @State private var presetName = ""
+    @State private var namingLook = false
+    @State private var lookName = ""
+    @State private var lookResult: String?
 
     var body: some View {
         let row = rows.first { $0.id == selected } ?? rows[0]
@@ -68,6 +73,16 @@ struct AdjustPanel: View {
                         .font(.system(size: 12, weight: .semibold))
                         .padding(.horizontal, 10).padding(.vertical, 6)
                         .foregroundStyle(.white.opacity(0.6))
+                    Button {
+                        lookName = ""
+                        namingLook = true
+                    } label: {
+                        Label(L("Save as look"), systemImage: "wand.and.stars")
+                            .font(.system(size: 12, weight: .semibold))
+                            .padding(.horizontal, 10).padding(.vertical, 6)
+                            .background(Capsule().fill(Color.yellow.opacity(0.2)))
+                            .foregroundStyle(.yellow)
+                    }
                     Button {
                         presetName = ""
                         naming = true
@@ -131,6 +146,31 @@ struct AdjustPanel: View {
         } message: {
             Text(L("Saves the current look and all slider values."))
         }
+        .alert(L("Save as look"), isPresented: $namingLook) {
+            TextField(L("Look name"), text: $lookName)
+            Button(L("Cancel"), role: .cancel) {}
+            Button(L("Save")) {
+                let base = FilmLook.find(lookID)
+                let s = settings
+                let name = lookName
+                DispatchQueue.global(qos: .userInitiated).async {
+                    let made = LookBuilder.save(name: name, base: base, settings: s)
+                    DispatchQueue.main.async {
+                        if let made {
+                            lookResult = LF("\"%@\" added to your looks (Import tab).", made.name)
+                            onCreatedLook?(made)
+                        } else {
+                            lookResult = L("Could not save the look.")
+                        }
+                    }
+                }
+            }
+        } message: {
+            Text(L("Colours (curve, HSL, split tone, contrast…) become a new LUT; grain and other effects stay adjustable."))
+        }
+        .alert(L("Save as look"), isPresented: Binding(get: { lookResult != nil }, set: { if !$0 { lookResult = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: { Text(lookResult ?? "") }
     }
 
     private func display(_ v: Double, range: ClosedRange<Double>, id: String) -> String {

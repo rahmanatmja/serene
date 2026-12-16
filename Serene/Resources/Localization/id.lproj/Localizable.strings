@@ -224,3 +224,8 @@
 "Dual" = "Dual";
 "DUAL" = "DUAL";
 "Now smile — front camera…" = "Senyum — kamera depan…";
+"Save as look" = "Simpan sebagai look";
+"Look name" = "Nama look";
+"\"%@\" added to your looks (Import tab)." = "\"%@\" ditambahkan ke look-mu (tab Import).";
+"Could not save the look." = "Look tidak bisa disimpan.";
+"Colours (curve, HSL, split tone, contrast…) become a new LUT; grain and other effects stay adjustable." = "Warna (kurva, HSL, split tone, kontras…) jadi LUT baru; grain dan efek lain tetap bisa diatur.";

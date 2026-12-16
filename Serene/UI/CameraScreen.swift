@@ -816,7 +816,8 @@ struct LookDrawer: View {
 
             if adjust {
                 AdjustPanel(settings: $camera.settings, lookID: camera.look.id, onReset: camera.resetSettings,
-                            showPortrait: camera.portraitMode)
+                            showPortrait: camera.portraitMode,
+                            onCreatedLook: { camera.select($0) })
             } else {
                 LookPicker(selectedID: camera.look.id, activePresetID: camera.activePresetID,
                            onSelect: { camera.select($0) }, onSelectPreset: { camera.apply($0) },
