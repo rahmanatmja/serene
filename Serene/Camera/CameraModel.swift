@@ -43,8 +43,32 @@ final class CameraModel: NSObject, ObservableObject {
             updateRenderState()
         }
     }
-    @Published var settings: FilmSettings = CameraModel.savedLook().defaults {
-        didSet { updateRenderState() }
+    @Published var settings: FilmSettings = CameraModel.remembered(for: CameraModel.savedLook()) {
+        didSet {
+            updateRenderState()
+            if rememberAdjust { CameraModel.remember(settings, for: look.id) }
+        }
+    }
+    /// Keep the Adjust sliders per look between launches.
+    @Published var rememberAdjust: Bool = (UserDefaults.standard.object(forKey: "rememberAdjust") as? Bool) ?? true {
+        didSet { CameraModel.defaults.set(rememberAdjust, forKey: "rememberAdjust") }
+    }
+
+    private static func adjustStore() -> [String: FilmSettings] {
+        guard let d = UserDefaults.standard.data(forKey: "adjustByLook"),
+              let m = try? JSONDecoder().decode([String: FilmSettings].self, from: d) else { return [:] }
+        return m
+    }
+
+    static func remembered(for look: FilmLook) -> FilmSettings {
+        let on = (UserDefaults.standard.object(forKey: "rememberAdjust") as? Bool) ?? true
+        return on ? (adjustStore()[look.id] ?? look.defaults) : look.defaults
+    }
+
+    private static func remember(_ s: FilmSettings, for id: String) {
+        var m = adjustStore()
+        m[id] = s
+        if let d = try? JSONEncoder().encode(m) { UserDefaults.standard.set(d, forKey: "adjustByLook") }
     }
     @Published private(set) var activePresetID: String?
 
@@ -99,6 +123,14 @@ final class CameraModel: NSObject, ObservableObject {
     /// Border for new photos (FilmBorder raw value) and whether to print look · date on it.
     @Published var border: String? = UserDefaults.standard.string(forKey: "border") {
         didSet { CameraModel.defaults.set(border, forKey: "border") }
+    }
+    /// Your own text on the border (replaces "look · date" when set).
+    @Published var borderCustomText: String = UserDefaults.standard.string(forKey: "borderCustomText") ?? "" {
+        didSet { CameraModel.defaults.set(borderCustomText, forKey: "borderCustomText") }
+    }
+    var borderCaption: String {
+        let t = borderCustomText.trimmingCharacters(in: .whitespaces)
+        return t.isEmpty ? DateStamp.borderCaption(look: look.name) : t
     }
     @Published var borderInfo: Bool = (UserDefaults.standard.object(forKey: "borderInfo") as? Bool) ?? true {
         didSet { CameraModel.defaults.set(borderInfo, forKey: "borderInfo") }
@@ -717,7 +749,7 @@ final class CameraModel: NSObject, ObservableObject {
     // MARK: Look selection
     func select(_ newLook: FilmLook) {
         look = newLook
-        settings = newLook.defaults
+        settings = CameraModel.remembered(for: newLook)
         activePresetID = nil
     }
 
@@ -1181,7 +1213,7 @@ final class CameraModel: NSObject, ObservableObject {
                                 zoom: cropFactor > 1.01 ? Double(cropFactor) : nil,
                                 seed: effectSeed,
                                 border: border,
-                                borderText: borderInfo && border != nil ? DateStamp.borderCaption(look: look.name) : nil)
+                                borderText: borderInfo && border != nil ? borderCaption : nil)
         newEffectSeed()
         let mode = saveMode
         let wantRAW = proRAW && position == .back && !burst && !doubleExposure

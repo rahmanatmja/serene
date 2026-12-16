@@ -232,7 +232,8 @@ final class PhotoLibrary {
     func applyRecipe(_ recipe: FilmRecipe, to asset: PHAsset, completion: @escaping (Result<Void, Error>) -> Void) {
         asset.requestContentEditingInput(with: Self.editingOptions()) { input, _ in
             DispatchQueue.global(qos: .userInitiated).async {
-                guard let input, let url = input.fullSizeImageURL, let raw = CIImage(contentsOf: url) else {
+                guard let input, let url = input.fullSizeImageURL,
+                      let raw = (RawDecoder.isRaw(url) ? RawDecoder.decode(url: url) : nil) ?? CIImage(contentsOf: url) else {
                     completion(.failure(LibraryError.failed)); return
                 }
                 // Keep the photo's own crop / stamp if it had a Serene recipe.

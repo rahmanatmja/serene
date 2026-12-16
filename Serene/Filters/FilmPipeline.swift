@@ -1,5 +1,6 @@
 import CoreImage
 import CoreImage.CIFilterBuiltins
+import UIKit
 
 /// Turns a clean camera image into the film look. Used for the live preview,
 /// video frames and full-resolution photos, so what you see is what you get.
@@ -67,6 +68,9 @@ enum FilmPipeline {
             f.brightness = 0
             img = f.outputImage ?? img
         }
+
+        // 4b. Editor tools: highlights/shadows, curve, HSL, split toning, clarity, sharpen
+        img = EditorTools.apply(img, s, unit: unit)
 
         // 5. Glows: bloom (soft white glow on highlights) and halation (red glow around them)
         if s.bloom > 0.001 {
@@ -205,6 +209,8 @@ enum FilmKernels {
     static let double = load("serene_double")
     static let zebra = load("serene_zebra")
     static let lerp = load("serene_lerp")
+    static let hsl = load("serene_hsl")
+    static let split = load("serene_split")
     static let peaking: CIKernel? = {
         guard let lib = library else { return nil }
         return try? CIKernel(functionName: "serene_peaking", fromMetalLibraryData: lib)
@@ -306,5 +312,79 @@ enum EffectTextures {
         tr = tr.concatenating(CGAffineTransform(scaleX: fx * extent.width / w, y: fy * extent.height / h))
         tr = tr.concatenating(CGAffineTransform(translationX: extent.midX, y: extent.midY))
         return t.transformed(by: tr).cropped(to: extent)
+    }
+}
+
+/// Editor adjustments applied in gamma space after the look.
+enum EditorTools {
+    static func apply(_ input: CIImage, _ s: FilmSettings, unit: CGFloat) -> CIImage {
+        var img = input
+        let e = input.extent
+
+        if abs(s.highlights) > 0.001 || abs(s.shadows) > 0.001 {
+            let f = CIFilter.highlightShadowAdjust()
+            f.inputImage = img
+            f.highlightAmount = Float(1 + min(s.highlights, 0))     // 1 = unchanged, 0 = full recovery
+            f.shadowAmount = Float(s.shadows)
+            f.radius = Float(10 * unit)
+            img = f.outputImage ?? img
+            if s.highlights > 0.001 {   // brighten highlights through the curve
+                img = curve(img, [0, 0, 0, s.highlights * 0.08, s.highlights * 0.06])
+            }
+        }
+
+        if s.curve.contains(where: { abs($0) > 0.001 }) { img = curve(img, s.curve) }
+
+        if s.hsl.contains(where: { abs($0) > 0.001 }), let k = FilmKernels.hsl {
+            // hsl layout: colour i → hue at i*3, sat at i*3+1, lum at i*3+2
+            func band(_ off: Int, _ from: Int) -> CIVector {
+                CIVector(x: s.hsl[(from) * 3 + off], y: s.hsl[(from + 1) * 3 + off],
+                         z: s.hsl[(from + 2) * 3 + off], w: s.hsl[(from + 3) * 3 + off])
+            }
+            img = k.apply(extent: e, arguments: [img, band(0, 0), band(0, 4), band(1, 0), band(1, 4),
+                                                 band(2, 0), band(2, 4)]) ?? img
+        }
+
+        if (s.splitShadowSat > 0.001 || s.splitHighSat > 0.001), let k = FilmKernels.split {
+            let st = tint(hue: s.splitShadowHue, amount: s.splitShadowSat * 0.12)
+            let ht = tint(hue: s.splitHighHue, amount: s.splitHighSat * 0.12)
+            img = k.apply(extent: e, arguments: [img, st, ht, Float(s.splitBalance)]) ?? img
+        }
+
+        if abs(s.clarity) > 0.001 {
+            let f = CIFilter.unsharpMask()
+            f.inputImage = img.clampedToExtent()
+            f.radius = Float(24 * unit)
+            f.intensity = Float(s.clarity * 0.6)
+            img = (f.outputImage ?? img).cropped(to: e)
+        }
+        if s.sharpen > 0.001 {
+            let f = CIFilter.sharpenLuminance()
+            f.inputImage = img.clampedToExtent()
+            f.sharpness = Float(s.sharpen * 0.8)
+            f.radius = Float(1.5 * unit)
+            img = (f.outputImage ?? img).cropped(to: e)
+        }
+        return img
+    }
+
+    /// 5-point tone curve; offsets are added to the identity at 0, .25, .5, .75, 1.
+    static func curve(_ img: CIImage, _ o: [Double]) -> CIImage {
+        let f = CIFilter.toneCurve()
+        f.inputImage = img
+        let xs: [CGFloat] = [0, 0.25, 0.5, 0.75, 1]
+        let pts = (0..<5).map { CGPoint(x: xs[$0], y: min(max(xs[$0] + CGFloat(o[$0]), 0), 1)) }
+        f.point0 = pts[0]; f.point1 = pts[1]; f.point2 = pts[2]; f.point3 = pts[3]; f.point4 = pts[4]
+        return f.outputImage ?? img
+    }
+
+    /// Additive tint for split toning, centred so it shifts colour without brightening much.
+    static func tint(hue: Double, amount: Double) -> CIVector {
+        let c = UIColor(hue: CGFloat(hue), saturation: 1, brightness: 1, alpha: 1)
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        c.getRed(&r, green: &g, blue: &b, alpha: &a)
+        let m = (r + g + b) / 3
+        let k = CGFloat(amount)
+        return CIVector(x: (r - m) * k, y: (g - m) * k, z: (b - m) * k)
     }
 }

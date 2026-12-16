@@ -103,7 +103,7 @@ final class PhotoCaptureProcessor: NSObject, AVCapturePhotoCaptureDelegate {
 
         // Develop from RAW when we have it (more highlight/shadow detail for the look).
         var image: CIImage?
-        if let raw = rawData, let f = CIRAWFilter(imageData: raw, identifierHint: nil), var out = f.outputImage {
+        if let raw = rawData, var out = RawDecoder.decode(data: raw) {
             if let p = processed, (p.extent.width > p.extent.height) != (out.extent.width > out.extent.height) {
                 out = out.oriented(.right)
             }

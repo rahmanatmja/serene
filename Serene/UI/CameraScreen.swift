@@ -26,6 +26,7 @@ struct CameraScreen: View {
     @State private var showGallery = false
     @State private var showLooks = false
     @State private var showQuick = false
+    @State private var panelHeight: CGFloat = 400
     @State private var manualControl: ManualControl? = nil
     @State private var pressStart: Date?
     @State private var burstWork: DispatchWorkItem?
@@ -81,20 +82,19 @@ struct CameraScreen: View {
                 Color.black.opacity(0.35).ignoresSafeArea()
                     .onTapGesture { withAnimation(.easeOut(duration: 0.18)) { showQuick = false } }
                 VStack {
+                    // Scrolls only when the panel is taller than the screen, and never past its end.
                     ScrollView {
-                        VStack(spacing: 0) {
-                            QuickPanel(camera: camera, showGrid: $showGrid, showLevel: $showLevel) {
-                                showQuick = false
-                                showSettings = true
-                            }
-                            // Tapping below the panel closes it.
-                            Color.black.opacity(0.001)
-                                .frame(height: root.size.height)
-                                .onTapGesture { withAnimation(.easeOut(duration: 0.18)) { showQuick = false } }
+                        QuickPanel(camera: camera, showGrid: $showGrid, showLevel: $showLevel) {
+                            showQuick = false
+                            showSettings = true
                         }
+                        .background(GeometryReader { g in
+                            Color.clear.preference(key: PanelHeightKey.self, value: g.size.height)
+                        })
                     }
                     .scrollBounceBehavior(.basedOnSize)
-                    .frame(maxHeight: root.size.height * 0.8)
+                    .frame(height: min(panelHeight, root.size.height * 0.8))
+                    .onPreferenceChange(PanelHeightKey.self) { panelHeight = $0 }
                     .padding(.top, root.safeAreaInsets.top + 8)
                     .padding(.horizontal, 12)
                     Spacer()
@@ -816,6 +816,8 @@ struct QuickPanel: View {
     let openSettings: () -> Void
 
     private let cols = [GridItem(.adaptive(minimum: 96), spacing: 8)]
+    @State private var editingText = false
+    @State private var draftText = ""
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -887,7 +889,12 @@ struct QuickPanel: View {
                         chip(b.label, b.icon, camera.border == b.rawValue) { camera.border = b.rawValue }
                     }
                     if camera.border != nil {
-                        chip(L("Look + date"), "text.below.photo", camera.borderInfo) { camera.borderInfo.toggle() }
+                        chip(L("Text"), "text.below.photo", camera.borderInfo) { camera.borderInfo.toggle() }
+                        chip(camera.borderCustomText.isEmpty ? L("Edit text") : camera.borderCustomText,
+                             "pencil", false) {
+                            draftText = camera.borderCustomText
+                            editingText = true
+                        }
                     }
                 }
             }
@@ -902,6 +909,13 @@ struct QuickPanel: View {
         .foregroundStyle(.white)
         .background(RoundedRectangle(cornerRadius: 22, style: .continuous).fill(.ultraThinMaterial))
         .environment(\.colorScheme, .dark)
+        .alert(L("Border text"), isPresented: $editingText) {
+            TextField(L("Empty = look · date"), text: $draftText)
+            Button(L("Cancel"), role: .cancel) {}
+            Button(L("Save")) { camera.borderCustomText = draftText }
+        } message: {
+            Text(L("Printed on the border instead of the look name and date."))
+        }
     }
 
     private func section<C: View>(_ title: String, @ViewBuilder _ content: () -> C) -> some View {
@@ -989,4 +1003,9 @@ struct HardwareShutter: UIViewRepresentable {
         var action: () -> Void
         init(action: @escaping () -> Void) { self.action = action }
     }
+}
+
+struct PanelHeightKey: PreferenceKey {
+    static var defaultValue: CGFloat = 400
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
 }

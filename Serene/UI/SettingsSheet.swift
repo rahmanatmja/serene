@@ -41,6 +41,7 @@ struct SettingsSheet: View {
                         .disabled(camera.nativeLensesOnly)
                     Toggle(L("Native lenses only"), isOn: $camera.nativeLensesOnly)
                     Toggle(L("Mirror front camera"), isOn: $camera.mirrorFront)
+                    Toggle(L("Remember Adjust per look"), isOn: $camera.rememberAdjust)
                     Toggle("Apple ProRAW", isOn: $camera.proRAW)
                         .disabled(!camera.proRAWSupported)
                 } header: {

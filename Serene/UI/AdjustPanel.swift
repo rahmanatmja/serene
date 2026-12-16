@@ -19,9 +19,16 @@ struct AdjustPanel: View {
         + [
             Row(id: "intensity", label: L("Look"), path: \.intensity, range: 0...1),
             Row(id: "exposure", label: L("Exposure"), path: \.exposure, range: -2...2),
-            Row(id: "temperature", label: L("Temp"), path: \.temperature, range: -1...1),
+            Row(id: "highlights", label: L("Highlights"), path: \.highlights, range: -1...1),
+            Row(id: "shadows", label: L("Shadows"), path: \.shadows, range: -1...1),
             Row(id: "contrast", label: L("Contrast"), path: \.contrast, range: -1...1),
+            Row(id: "curve", label: L("Curve"), path: nil, range: 0...1),
+            Row(id: "temperature", label: L("Temp"), path: \.temperature, range: -1...1),
             Row(id: "saturation", label: L("Saturation"), path: \.saturation, range: -1...1),
+            Row(id: "hsl", label: "HSL", path: nil, range: 0...1),
+            Row(id: "split", label: L("Split tone"), path: nil, range: 0...1),
+            Row(id: "clarity", label: L("Clarity"), path: \.clarity, range: -1...1),
+            Row(id: "sharpen", label: L("Sharpen"), path: \.sharpen, range: 0...1),
             Row(id: "fade", label: L("Fade"), path: \.fade, range: 0...1),
             Row(id: "grain", label: L("Grain"), path: \.grain, range: 0...1),
             Row(id: "grainType", label: L("Grain type"), path: nil, range: 0...1),
@@ -87,6 +94,12 @@ struct AdjustPanel: View {
                         .frame(width: 44, alignment: .trailing)
                 }
                 .padding(.horizontal, 20)
+            } else if row.id == "curve" {
+                CurveEditor(values: $settings.curve)
+            } else if row.id == "hsl" {
+                HSLEditor(values: $settings.hsl)
+            } else if row.id == "split" {
+                SplitToneEditor(settings: $settings)
             } else {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
@@ -107,7 +120,8 @@ struct AdjustPanel: View {
                 }
             }
         }
-        .frame(height: 84)
+        .frame(height: ["curve", "hsl", "split"].contains(selected) ? 170 : 84)
+        .animation(.easeOut(duration: 0.15), value: selected)
         .alert(L("Save preset"), isPresented: $naming) {
             TextField(L("Preset name"), text: $presetName)
             Button(L("Cancel"), role: .cancel) {}
@@ -126,5 +140,162 @@ struct AdjustPanel: View {
             return n > 0 ? "+\(n)" : "\(n)"
         }
         return "\(Int((v * 100).rounded()))"
+    }
+}
+
+// MARK: - Curve (5 points)
+struct CurveEditor: View {
+    @Binding var values: [Double]
+    private let labels = ["Blacks", "Shadows", "Mids", "Lights", "Whites"]
+
+    var body: some View {
+        HStack(alignment: .bottom, spacing: 14) {
+            CurvePreview(values: values).frame(width: 92, height: 92)
+            HStack(spacing: 6) {
+                ForEach(0..<5, id: \.self) { i in
+                    VStack(spacing: 4) {
+                        VerticalSlider(value: Binding(get: { values[i] }, set: { values[i] = $0 }), range: -0.25...0.25)
+                            .frame(width: 30, height: 96)
+                        Text(L(labels[i])).font(.system(size: 9)).foregroundStyle(.white.opacity(0.7))
+                            .lineLimit(1).minimumScaleFactor(0.7)
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 16)
+    }
+}
+
+struct CurvePreview: View {
+    let values: [Double]
+    var body: some View {
+        GeometryReader { g in
+            let w = g.size.width, h = g.size.height
+            let pts = (0..<5).map { i -> CGPoint in
+                let x = CGFloat(i) / 4
+                return CGPoint(x: x * w, y: h - min(max(x + CGFloat(values[i]), 0), 1) * h)
+            }
+            ZStack {
+                RoundedRectangle(cornerRadius: 8).fill(.white.opacity(0.06))
+                Path { p in p.move(to: CGPoint(x: 0, y: h)); p.addLine(to: CGPoint(x: w, y: 0)) }
+                    .stroke(.white.opacity(0.15), style: StrokeStyle(lineWidth: 1, dash: [3]))
+                Path { p in
+                    p.move(to: pts[0])
+                    for i in 1..<5 {
+                        let a = pts[i - 1], b = pts[i]
+                        p.addQuadCurve(to: CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2), control: a)
+                        if i == 4 { p.addLine(to: b) }
+                    }
+                }
+                .stroke(Color.yellow, lineWidth: 2)
+            }
+        }
+    }
+}
+
+struct VerticalSlider: View {
+    @Binding var value: Double
+    let range: ClosedRange<Double>
+    var body: some View {
+        GeometryReader { g in
+            let h = g.size.height
+            let t = (value - range.lowerBound) / (range.upperBound - range.lowerBound)
+            ZStack(alignment: .bottom) {
+                Capsule().fill(.white.opacity(0.12)).frame(width: 4)
+                Rectangle().fill(.white.opacity(0.3)).frame(width: 12, height: 1).offset(y: -h / 2)
+                Circle().fill(abs(value) > 0.001 ? Color.yellow : .white).frame(width: 16, height: 16)
+                    .offset(y: -CGFloat(t) * (h - 16))
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 0).onChanged { v in
+                let t = 1 - min(max((v.location.y - 8) / (h - 16), 0), 1)
+                value = range.lowerBound + Double(t) * (range.upperBound - range.lowerBound)
+            })
+            .onTapGesture(count: 2) { value = 0 }
+        }
+    }
+}
+
+// MARK: - HSL (8 colours × hue / saturation / luminance)
+struct HSLEditor: View {
+    @Binding var values: [Double]
+    @State private var colour = 0
+    static let colours: [(String, Color)] = [
+        ("Red", .red), ("Orange", .orange), ("Yellow", .yellow), ("Green", .green),
+        ("Aqua", .cyan), ("Blue", .blue), ("Purple", .purple), ("Magenta", .pink),
+    ]
+
+    var body: some View {
+        VStack(spacing: 8) {
+            HStack(spacing: 10) {
+                ForEach(0..<8, id: \.self) { i in
+                    let edited = (0..<3).contains { abs(values[i * 3 + $0]) > 0.001 }
+                    Circle().fill(Self.colours[i].1)
+                        .frame(width: 26, height: 26)
+                        .overlay(Circle().stroke(.white, lineWidth: colour == i ? 2.5 : 0))
+                        .overlay(alignment: .topTrailing) {
+                            if edited { Circle().fill(.white).frame(width: 6, height: 6) }
+                        }
+                        .onTapGesture { colour = i }
+                }
+            }
+            row(L("Hue"), 0)
+            row(L("Saturation"), 1)
+            row(L("Luminance"), 2)
+        }
+        .padding(.horizontal, 18)
+    }
+
+    private func row(_ title: String, _ k: Int) -> some View {
+        let idx = colour * 3 + k
+        return HStack(spacing: 10) {
+            Text(title).font(.system(size: 11)).frame(width: 74, alignment: .leading)
+            Slider(value: Binding(get: { values[idx] }, set: { values[idx] = $0 }), in: -1...1)
+                .tint(Self.colours[colour].1)
+            Text("\(Int((values[idx] * 100).rounded()))")
+                .font(.system(size: 11).monospacedDigit()).frame(width: 34, alignment: .trailing)
+        }
+        .foregroundStyle(.white)
+    }
+}
+
+// MARK: - Split toning
+struct SplitToneEditor: View {
+    @Binding var settings: FilmSettings
+
+    var body: some View {
+        VStack(spacing: 8) {
+            hueRow(L("Shadows"), hue: $settings.splitShadowHue, sat: $settings.splitShadowSat)
+            hueRow(L("Highlights"), hue: $settings.splitHighHue, sat: $settings.splitHighSat)
+            HStack(spacing: 10) {
+                Text(L("Balance")).font(.system(size: 11)).frame(width: 74, alignment: .leading)
+                Slider(value: $settings.splitBalance, in: -1...1).tint(.white)
+            }
+        }
+        .foregroundStyle(.white)
+        .padding(.horizontal, 18)
+    }
+
+    private func hueRow(_ title: String, hue: Binding<Double>, sat: Binding<Double>) -> some View {
+        VStack(spacing: 2) {
+            HStack(spacing: 10) {
+                Text(title).font(.system(size: 11, weight: .semibold)).frame(width: 74, alignment: .leading)
+                ZStack {
+                    LinearGradient(colors: (0...6).map { Color(hue: Double($0) / 6, saturation: 0.8, brightness: 1) },
+                                   startPoint: .leading, endPoint: .trailing)
+                        .frame(height: 6).clipShape(Capsule())
+                    Slider(value: hue, in: 0...1).tint(.clear)
+                }
+                Circle().fill(Color(hue: hue.wrappedValue, saturation: max(sat.wrappedValue, 0.15), brightness: 1))
+                    .frame(width: 18, height: 18)
+            }
+            HStack(spacing: 10) {
+                Text(L("Amount")).font(.system(size: 10)).foregroundStyle(.white.opacity(0.6))
+                    .frame(width: 74, alignment: .leading)
+                Slider(value: sat, in: 0...1).tint(Color(hue: hue.wrappedValue, saturation: 0.7, brightness: 1))
+                Color.clear.frame(width: 18, height: 1)
+            }
+        }
     }
 }

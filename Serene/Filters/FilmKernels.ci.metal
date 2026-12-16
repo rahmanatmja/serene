@@ -93,5 +93,63 @@ namespace coreimage {
     float4 serene_lerp(sample_t a, sample_t b, float t) {
         return float4(mix(a.rgb, b.rgb, t), 1.0);
     }
+
+    // ---- Editor: HSL per colour (8 bands) ----
+    float3 serene_rgb2hsv(float3 c) {
+        float mx = max(c.r, max(c.g, c.b));
+        float mn = min(c.r, min(c.g, c.b));
+        float d = mx - mn;
+        float h = 0.0;
+        if (d > 1e-5) {
+            if (mx == c.r)      h = fmod((c.g - c.b) / d + 6.0, 6.0);
+            else if (mx == c.g) h = (c.b - c.r) / d + 2.0;
+            else                h = (c.r - c.g) / d + 4.0;
+            h /= 6.0;
+        }
+        float s = mx > 1e-5 ? d / mx : 0.0;
+        return float3(h, s, mx);
+    }
+
+    float3 serene_hsv2rgb(float3 c) {
+        float3 p = abs(fract(c.xxx + float3(1.0, 2.0/3.0, 1.0/3.0)) * 6.0 - 3.0);
+        return c.z * mix(float3(1.0), clamp(p - 1.0, 0.0, 1.0), c.y);
+    }
+
+    float serene_band(float h, float center, float width) {
+        float d = abs(h - center);
+        d = min(d, 1.0 - d);
+        return clamp(1.0 - d / width, 0.0, 1.0);
+    }
+
+    float4 serene_hsl(sample_t img, float4 hueA, float4 hueB, float4 satA, float4 satB, float4 lumA, float4 lumB) {
+        float3 hsv = serene_rgb2hsv(clamp(img.rgb, 0.0, 1.0));
+        // red, orange, yellow, green, aqua, blue, purple, magenta
+        float c[8] = {0.0, 0.083, 0.167, 0.333, 0.5, 0.611, 0.75, 0.889};
+        float hs[8] = {hueA.x, hueA.y, hueA.z, hueA.w, hueB.x, hueB.y, hueB.z, hueB.w};
+        float ss[8] = {satA.x, satA.y, satA.z, satA.w, satB.x, satB.y, satB.z, satB.w};
+        float ls[8] = {lumA.x, lumA.y, lumA.z, lumA.w, lumB.x, lumB.y, lumB.z, lumB.w};
+        float dh = 0.0, ds = 0.0, dl = 0.0;
+        for (int i = 0; i < 8; i++) {
+            float w = serene_band(hsv.x, c[i], 0.09);
+            dh += w * hs[i]; ds += w * ss[i]; dl += w * ls[i];
+        }
+        float colourful = smoothstep(0.04, 0.25, hsv.y);
+        hsv.x = fract(hsv.x + dh * 0.08 * colourful + 1.0);
+        hsv.y = clamp(hsv.y * (1.0 + ds * colourful), 0.0, 1.0);
+        hsv.z = clamp(hsv.z * (1.0 + dl * 0.35 * colourful), 0.0, 1.0);
+        float3 rgb = serene_hsv2rgb(hsv);
+        // keep out-of-range input untouched where nothing changed
+        return float4(rgb, img.a);
+    }
+
+    /// Split toning: tint shadows and highlights (gamma space).
+    float4 serene_split(sample_t img, float3 shadowTint, float3 highTint, float balance) {
+        float L = dot(img.rgb, float3(0.2126, 0.7152, 0.0722));
+        float pivot = clamp(0.5 + balance * 0.3, 0.1, 0.9);
+        float ws = 1.0 - smoothstep(0.0, pivot * 2.0, L);
+        float wh = smoothstep(pivot * 2.0 - 1.0, 1.0, L);
+        float3 rgb = img.rgb + shadowTint * ws + highTint * wh;
+        return float4(rgb, img.a);
+    }
 }
 }

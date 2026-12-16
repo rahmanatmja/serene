@@ -71,7 +71,7 @@ struct FilmPreview: UIViewRepresentable {
             if camera.captureMode == .photo, let b = camera.border.flatMap(FilmBorder.init(rawValue:)) {
                 let rect = camera.previewPhotoRect(in: target).integral.intersection(img.extent)
                 var framed = b.apply(to: img.cropped(to: rect),
-                                     info: camera.borderInfo ? DateStamp.borderCaption(look: camera.look.name) : nil)
+                                     info: camera.borderInfo ? camera.borderCaption : nil)
                 let fe = framed.extent
                 let k = min(target.width / fe.width, target.height / fe.height) * 0.96
                 framed = framed.transformed(by: CGAffineTransform(scaleX: k, y: k))

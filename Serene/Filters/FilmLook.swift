@@ -21,6 +21,18 @@ struct FilmSettings: Codable, Equatable {
     var scratches: Double = 0       // 0...1
     var filmBurn: Double = 0        // 0...1   orange burn from a frame edge
     var portraitBlur: Double = 0    // 0...1   background blur (photos with depth only)
+    // Editor tools (v1.6)
+    var highlights: Double = 0      // -1...1  negative = recover
+    var shadows: Double = 0         // -1...1  positive = lift
+    var clarity: Double = 0         // -1...1  local contrast
+    var sharpen: Double = 0         // 0...1
+    var curve: [Double] = [0, 0, 0, 0, 0]          // tone curve offsets at 0, .25, .5, .75, 1 (-0.25...0.25)
+    var hsl: [Double] = Array(repeating: 0, count: 24) // 8 colours × (hue, sat, lum), each -1...1
+    var splitShadowHue: Double = 0.55   // 0...1
+    var splitShadowSat: Double = 0      // 0...1
+    var splitHighHue: Double = 0.08     // 0...1
+    var splitHighSat: Double = 0        // 0...1
+    var splitBalance: Double = 0        // -1...1
 }
 
 extension FilmSettings {
@@ -46,6 +58,19 @@ extension FilmSettings {
         scratches = try c.decodeIfPresent(Double.self, forKey: .scratches) ?? d.scratches
         filmBurn = try c.decodeIfPresent(Double.self, forKey: .filmBurn) ?? d.filmBurn
         portraitBlur = try c.decodeIfPresent(Double.self, forKey: .portraitBlur) ?? d.portraitBlur
+        highlights = try c.decodeIfPresent(Double.self, forKey: .highlights) ?? d.highlights
+        shadows = try c.decodeIfPresent(Double.self, forKey: .shadows) ?? d.shadows
+        clarity = try c.decodeIfPresent(Double.self, forKey: .clarity) ?? d.clarity
+        sharpen = try c.decodeIfPresent(Double.self, forKey: .sharpen) ?? d.sharpen
+        let cv = try c.decodeIfPresent([Double].self, forKey: .curve) ?? d.curve
+        curve = cv.count == 5 ? cv : d.curve
+        let h = try c.decodeIfPresent([Double].self, forKey: .hsl) ?? d.hsl
+        hsl = h.count == 24 ? h : d.hsl
+        splitShadowHue = try c.decodeIfPresent(Double.self, forKey: .splitShadowHue) ?? d.splitShadowHue
+        splitShadowSat = try c.decodeIfPresent(Double.self, forKey: .splitShadowSat) ?? d.splitShadowSat
+        splitHighHue = try c.decodeIfPresent(Double.self, forKey: .splitHighHue) ?? d.splitHighHue
+        splitHighSat = try c.decodeIfPresent(Double.self, forKey: .splitHighSat) ?? d.splitHighSat
+        splitBalance = try c.decodeIfPresent(Double.self, forKey: .splitBalance) ?? d.splitBalance
     }
 }
 

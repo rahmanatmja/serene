@@ -31,6 +31,7 @@ final class EditorModel: ObservableObject {
     private var mask: CIImage?
     @Published var border: String? { didSet { schedule() } }
     @Published var borderInfo = false { didSet { schedule() } }
+    @Published var borderCustom = "" { didSet { schedule() } }
     private var captionDate = Date()
     private var savedBorderText: String?
 
@@ -52,7 +53,8 @@ final class EditorModel: ObservableObject {
             captionDate = asset.creationDate ?? Date()
             asset.requestContentEditingInput(with: PhotoLibrary.editingOptions()) { input, _ in
                 self.queue.async {
-                    guard let input, let url = input.fullSizeImageURL, let raw = CIImage(contentsOf: url) else {
+                    guard let input, let url = input.fullSizeImageURL,
+                      let raw = (RawDecoder.isRaw(url) ? RawDecoder.decode(url: url) : nil) ?? CIImage(contentsOf: url) else {
                         self.fail(); return
                     }
                     let img = raw.oriented(forExifOrientation: input.fullSizeImageOrientation)
@@ -92,6 +94,8 @@ final class EditorModel: ObservableObject {
             self.border = recipe?.border
             self.savedBorderText = recipe?.borderText
             self.borderInfo = recipe?.borderText != nil
+            // Text that isn't "look · date" was typed by hand: keep it editable.
+            if let t = recipe?.borderText, !t.contains("  ·  ") { self.borderCustom = t }
             if let recipe {
                 self.look = FilmLook.find(recipe.lookID)
                 self.settings = recipe.settings
@@ -110,7 +114,10 @@ final class EditorModel: ObservableObject {
                    quarterTurns: quarterTurns == 0 ? nil : quarterTurns,
                    straighten: abs(straighten) < 0.05 ? nil : straighten,
                    border: border,
-                   borderText: border != nil && borderInfo ? DateStamp.borderCaption(look: look.name, date: captionDate) : nil)
+                   borderText: border != nil && borderInfo
+                       ? (borderCustom.trimmingCharacters(in: .whitespaces).isEmpty
+                          ? DateStamp.borderCaption(look: look.name, date: captionDate) : borderCustom)
+                       : nil)
     }
 
     /// The photo being edited, small, for "create look from photo".
@@ -310,6 +317,8 @@ struct EditorView: View {
 /// Crop tab: ratio, rotate 90°, straighten (manual or automatic).
 struct CropPanel: View {
     @ObservedObject var model: EditorModel
+    @State private var editing = false
+    @State private var draft = ""
 
     private let ratios: [(String, Double?)] = [
         ("Original", nil), ("1:1", 1), ("4:5", 4.0 / 5), ("3:4", 3.0 / 4), ("2:3", 2.0 / 3),
@@ -350,7 +359,11 @@ struct CropPanel: View {
                         borderChip(b.label, model.border == b.rawValue) { model.border = b.rawValue }
                     }
                     if model.border != nil {
-                        borderChip(L("Look + date"), model.borderInfo) { model.borderInfo.toggle() }
+                        borderChip(L("Text"), model.borderInfo) { model.borderInfo.toggle() }
+                        borderChip(model.borderCustom.isEmpty ? L("Edit text") : model.borderCustom, false) {
+                            draft = model.borderCustom
+                            editing = true
+                        }
                     }
                 }
                 .padding(.horizontal, 16)
@@ -365,6 +378,11 @@ struct CropPanel: View {
         }
         .padding(.vertical, 10)
         .frame(height: 215)
+        .alert(L("Border text"), isPresented: $editing) {
+            TextField(L("Empty = look · date"), text: $draft)
+            Button(L("Cancel"), role: .cancel) {}
+            Button(L("Save")) { model.borderCustom = draft; model.borderInfo = true }
+        }
     }
 
     private func borderChip(_ title: String, _ on: Bool, _ action: @escaping () -> Void) -> some View {
