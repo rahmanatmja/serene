@@ -27,6 +27,8 @@ struct CameraScreen: View {
     @State private var showLooks = false
     @State private var showQuick = false
     @State private var panelHeight: CGFloat = 400
+    @State private var showRoll = false
+    @ObservedObject private var rolls = RollStore.shared
     @State private var manualControl: ManualControl? = nil
     @State private var pressStart: Date?
     @State private var burstWork: DispatchWorkItem?
@@ -84,10 +86,13 @@ struct CameraScreen: View {
                 VStack {
                     // Scrolls only when the panel is taller than the screen, and never past its end.
                     ScrollView {
-                        QuickPanel(camera: camera, showGrid: $showGrid, showLevel: $showLevel) {
+                        QuickPanel(camera: camera, showGrid: $showGrid, showLevel: $showLevel, openSettings: {
                             showQuick = false
                             showSettings = true
-                        }
+                        }, openRoll: {
+                            showQuick = false
+                            showRoll = true
+                        })
                         .background(GeometryReader { g in
                             Color.clear.preference(key: PanelHeightKey.self, value: g.size.height)
                         })
@@ -145,6 +150,7 @@ struct CameraScreen: View {
                 .presentationBackground(.ultraThinMaterial)
                 .preferredColorScheme(.dark)
         }
+        .sheet(isPresented: $showRoll) { RollSheet(camera: camera) }
         .sheet(isPresented: $showSettings) {
             SettingsSheet(camera: camera)
                 .presentationDetents([.medium, .large])
@@ -311,6 +317,9 @@ struct CameraScreen: View {
             HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 5) {
                     if camera.aeafLocked { badge(L("AE/AF LOCK")) }
+                    if let roll = rolls.active, camera.captureMode == .photo {
+                        badge("🎞 \(roll.shots.count)/\(roll.size)")
+                    }
                     if camera.doubleExposure { badge(camera.firstExposure == nil ? L("DOUBLE 1/2") : L("DOUBLE 2/2")) }
                     if camera.highRes && camera.captureMode == .photo && !camera.portraitMode { badge("48MP", dim: true) }
                     if camera.nightMode && camera.captureMode == .photo { badge(L("NIGHT"), dim: true) }
@@ -686,7 +695,18 @@ struct CameraScreen: View {
     private var bottomRow: some View {
         HStack {
             Group {
-                if let thumb = camera.lastThumbnail {
+                if let roll = rolls.active, camera.captureMode == .photo {
+                    // Film loaded: show the canister and counter instead of the last photo.
+                    ZStack {
+                        Color(red: 0.16, green: 0.13, blue: 0.1)
+                        VStack(spacing: 1) {
+                            Image(systemName: "film").font(.system(size: 18))
+                            Text("\(roll.size - roll.shots.count)")
+                                .font(.system(size: 12, weight: .bold).monospacedDigit())
+                        }
+                        .foregroundStyle(Color(red: 1, green: 0.75, blue: 0.35))
+                    }
+                } else if let thumb = camera.lastThumbnail {
                     Image(uiImage: thumb).resizable().scaledToFill()
                 } else {
                     Color.white.opacity(0.08)
@@ -814,6 +834,7 @@ struct QuickPanel: View {
     @Binding var showGrid: Bool
     @Binding var showLevel: Bool
     let openSettings: () -> Void
+    var openRoll: () -> Void = {}
 
     private let cols = [GridItem(.adaptive(minimum: 96), spacing: 8)]
     @State private var editingText = false
@@ -852,6 +873,7 @@ struct QuickPanel: View {
                     chip(L("Date stamp"), "calendar", camera.dateStamp) { camera.dateStamp.toggle() }
                     chip(L("Double exposure"), "circle.circle", camera.doubleExposure) { camera.doubleExposure.toggle() }
                     chip(L("Night"), "moon.stars", camera.nightMode) { camera.nightMode.toggle() }
+                    chip(L("Film roll"), "film", RollStore.shared.active != nil) { openRoll() }
                     if camera.depthSupported {
                         chip(L("Portrait"), "person.and.background.dotted", camera.portraitMode) { camera.portraitMode.toggle() }
                     }

@@ -192,6 +192,11 @@ struct GalleryView: View {
                     Button { onClose() } label: { Image(systemName: "camera") }
                 }
                 ToolbarItemGroup(placement: .primaryAction) {
+                    NavigationLink { RollsView() } label: {
+                        Image(systemName: RollStore.shared.rolls.contains { !$0.developed && $0.isReady }
+                              ? "film.fill" : "film")
+                    }
+                    NavigationLink { PhotoMapView(items: model.all) } label: { Image(systemName: "map") }
                     if !model.all.isEmpty {
                         Button(selecting ? L("Done") : L("Select")) {
                             selecting.toggle()

@@ -273,6 +273,26 @@ final class PhotoLibrary {
         }) { ok, _ in DispatchQueue.main.async { completion(ok) } }
     }
 
+    /// Developed roll: each file becomes a photo in the Serene album, dated when it was shot.
+    func saveRoll(_ files: [(URL, Date)], completion: @escaping (Bool) -> Void) {
+        authorize { ok in
+            guard ok else { completion(false); return }
+            let album = self.album()
+            PHPhotoLibrary.shared().performChanges({
+                var placeholders: [PHObjectPlaceholder] = []
+                for (url, date) in files {
+                    let req = PHAssetCreationRequest.forAsset()
+                    req.creationDate = date
+                    req.addResource(with: .photo, fileURL: url, options: nil)
+                    if let p = req.placeholderForCreatedAsset { placeholders.append(p) }
+                }
+                if let album, let change = PHAssetCollectionChangeRequest(for: album) {
+                    change.addAssets(placeholders as NSArray)
+                }
+            }, completionHandler: { ok, _ in completion(ok) })
+        }
+    }
+
     func setFavorite(_ assets: [PHAsset], _ on: Bool, completion: @escaping (Bool) -> Void) {
         PHPhotoLibrary.shared().performChanges({
             for a in assets { PHAssetChangeRequest(for: a).isFavorite = on }

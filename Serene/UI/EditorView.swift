@@ -33,6 +33,7 @@ final class EditorModel: ObservableObject {
     @Published var borderInfo = false { didSet { schedule() } }
     @Published var borderCustom = "" { didSet { schedule() } }
     private var captionDate = Date()
+    private var photoProperties: [String: Any] = [:]
     private var savedBorderText: String?
 
     private var input: PHContentEditingInput?
@@ -58,6 +59,7 @@ final class EditorModel: ObservableObject {
                         self.fail(); return
                     }
                     let img = raw.oriented(forExifOrientation: input.fullSizeImageOrientation)
+                    self.photoProperties = CIImage(contentsOf: url)?.properties ?? raw.properties
                     self.mask = Portrait.mask(fromURL: url, orientation: input.fullSizeImageOrientation)
                     self.finishLoading(img, recipe: PhotoLibrary.recipe(from: input), input: input, imported: nil)
                 }
@@ -66,6 +68,7 @@ final class EditorModel: ObservableObject {
             queue.async {
                 guard let img = CIImage(data: data, options: [.applyOrientationProperty: true]) else { self.fail(); return }
                 self.mask = Portrait.mask(fromData: data)
+                self.photoProperties = img.properties
                 self.finishLoading(img, recipe: nil, input: nil, imported: (data, uti))
             }
         }
@@ -114,7 +117,9 @@ final class EditorModel: ObservableObject {
                    quarterTurns: quarterTurns == 0 ? nil : quarterTurns,
                    straighten: abs(straighten) < 0.05 ? nil : straighten,
                    border: border,
-                   borderText: border != nil && borderInfo
+                   borderText: border == FilmBorder.info.rawValue && borderInfo
+                       ? InfoCaption.make(look: look.name, properties: photoProperties, date: captionDate)
+                       : border != nil && borderInfo
                        ? (borderCustom.trimmingCharacters(in: .whitespaces).isEmpty
                           ? DateStamp.borderCaption(look: look.name, date: captionDate) : borderCustom)
                        : nil)

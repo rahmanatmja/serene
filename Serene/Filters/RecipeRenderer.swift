@@ -1,5 +1,6 @@
 import CoreImage
 import UIKit
+import ImageIO
 
 /// Renders a full recipe (crop ratio → film look → date stamp). Shared by capture,
 /// the editor and "paste recipe" in the gallery.
@@ -189,5 +190,61 @@ enum Portrait {
             "inputMask": inverted, kCIInputRadiusKey: radius,
         ])
         return out.cropped(to: e)
+    }
+}
+
+/// Text for the "Camera info" border: device | look | 24mm f/1.78 1/120s ISO 64 | date.
+enum InfoCaption {
+    /// Device name for the bar; your own border text replaces it when set.
+    static var deviceName: String {
+        let custom = (UserDefaults.standard.string(forKey: "borderCustomText") ?? "").trimmingCharacters(in: .whitespaces)
+        if !custom.isEmpty { return custom }
+        var u = utsname()
+        uname(&u)
+        let id = withUnsafeBytes(of: &u.machine) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+        return models[id] ?? UIDevice.current.model
+    }
+
+    private static let models: [String: String] = [
+        "iPhone14,2": "iPhone 13 Pro", "iPhone14,3": "iPhone 13 Pro Max", "iPhone14,5": "iPhone 13",
+        "iPhone14,7": "iPhone 14", "iPhone14,8": "iPhone 14 Plus",
+        "iPhone15,2": "iPhone 14 Pro", "iPhone15,3": "iPhone 14 Pro Max",
+        "iPhone15,4": "iPhone 15", "iPhone15,5": "iPhone 15 Plus",
+        "iPhone16,1": "iPhone 15 Pro", "iPhone16,2": "iPhone 15 Pro Max",
+        "iPhone17,1": "iPhone 16 Pro", "iPhone17,2": "iPhone 16 Pro Max",
+        "iPhone17,3": "iPhone 16", "iPhone17,4": "iPhone 16 Plus",
+    ]
+
+    private static let dateFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyy.MM.dd  HH:mm"
+        return f
+    }()
+
+    static func specs(focal: Double?, fNumber: Double?, shutter: Double?, iso: Double?) -> String {
+        var p: [String] = []
+        if let focal, focal > 0 { p.append("\(Int(focal.rounded()))mm") }
+        if let fNumber, fNumber > 0 { p.append(String(format: "f/%.2g", fNumber)) }
+        if let shutter, shutter > 0 {
+            p.append(shutter >= 0.5 ? String(format: "%.1fs", shutter) : "1/\(Int((1 / shutter).rounded()))s")
+        }
+        if let iso, iso > 0 { p.append("ISO \(Int(iso))") }
+        return p.joined(separator: "  ")
+    }
+
+    static func make(look: String, specs: String, date: Date = Date()) -> String {
+        [deviceName, look, specs, dateFormatter.string(from: date)].joined(separator: "|")
+    }
+
+    /// From image properties (EXIF).
+    static func make(look: String, properties: [String: Any], date: Date) -> String {
+        let exif = properties[kCGImagePropertyExifDictionary as String] as? [String: Any] ?? [:]
+        let iso = (exif[kCGImagePropertyExifISOSpeedRatings as String] as? [Double])?.first
+        let s = specs(focal: exif[kCGImagePropertyExifFocalLenIn35mmFilm as String] as? Double,
+                      fNumber: exif[kCGImagePropertyExifFNumber as String] as? Double,
+                      shutter: exif[kCGImagePropertyExifExposureTime as String] as? Double,
+                      iso: iso)
+        return make(look: look, specs: s, date: date)
     }
 }

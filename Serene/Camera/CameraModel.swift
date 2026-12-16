@@ -33,7 +33,8 @@ final class CameraModel: NSObject, ObservableObject {
     private static let defaults = UserDefaults.standard
 
     private static func savedLook() -> FilmLook {
-        FilmLook.find(UserDefaults.standard.string(forKey: "lookID") ?? FilmLook.defaultLook.id)
+        if let roll = RollStore.shared.active { return FilmLook.find(roll.lookID) }
+        return FilmLook.find(UserDefaults.standard.string(forKey: "lookID") ?? FilmLook.defaultLook.id)
     }
 
     // MARK: Look state
@@ -129,6 +130,11 @@ final class CameraModel: NSObject, ObservableObject {
         didSet { CameraModel.defaults.set(borderCustomText, forKey: "borderCustomText") }
     }
     var borderCaption: String {
+        if border == FilmBorder.info.rawValue {
+            let specs = InfoCaption.specs(focal: Double(24 * zoomDisplay), fNumber: nil,
+                                          shutter: liveShutter, iso: Double(liveISO))
+            return InfoCaption.make(look: look.name, specs: specs)
+        }
         let t = borderCustomText.trimmingCharacters(in: .whitespaces)
         return t.isEmpty ? DateStamp.borderCaption(look: look.name) : t
     }
@@ -748,6 +754,10 @@ final class CameraModel: NSObject, ObservableObject {
 
     // MARK: Look selection
     func select(_ newLook: FilmLook) {
+        if let roll = RollStore.shared.active, roll.lookID != newLook.id {
+            toast = LF("This roll is loaded with %@", FilmLook.find(roll.lookID).name)
+            return
+        }
         look = newLook
         settings = CameraModel.remembered(for: newLook)
         activePresetID = nil
@@ -769,6 +779,10 @@ final class CameraModel: NSObject, ObservableObject {
     }
 
     func apply(_ preset: UserPreset) {
+        if let roll = RollStore.shared.active, roll.lookID != preset.lookID {
+            toast = LF("This roll is loaded with %@", FilmLook.find(roll.lookID).name)
+            return
+        }
         look = FilmLook.find(preset.lookID)
         settings = preset.settings
         activePresetID = preset.id
@@ -1139,10 +1153,28 @@ final class CameraModel: NSObject, ObservableObject {
         photoOutput.maxPhotoDimensions = target
     }
 
+    // MARK: Film roll
+    /// Shot stored in the roll: no thumbnail (you can't see it until it's developed).
+    private func rollShot(_ n: Int, _ size: Int) {
+        if n >= size {
+            toast = L("Roll finished — it's at the lab now")
+            stopBurst()
+        } else {
+            toast = "\(n) / \(size)"
+        }
+    }
+
+    func startRoll(size: Int, delay: TimeInterval) {
+        RollStore.shared.start(lookID: look.id, size: size, delay: delay)
+        livePhoto = false
+        toast = LF("New roll: %d shots of %@", size, look.name)
+    }
+
     // MARK: Night mode
     private var nightCollector: NightFrameCollector?
 
     private func captureNight(recipe: FilmRecipe, mode: SaveMode, angle: CGFloat) {
+        let inRoll = RollStore.shared.active != nil
         let frames = 6
         nightProgress = frames
         toast = L("Hold still…")
@@ -1164,11 +1196,13 @@ final class CameraModel: NSObject, ObservableObject {
                         self.isCapturing = false
                         switch result {
                         case .success(.saved(let thumb)): self.lastThumbnail = thumb
+                        case .success(.rolled(let n, let size)): self.rollShot(n, size)
                         case .success: break
                         case .failure(let e): self.toast = e.localizedDescription
                         }
                     }
                 }
+                processor.toRoll = inRoll
                 processor.processNight(datas)
             } onFrame: { [weak self] left in
                 DispatchQueue.main.async { self?.nightProgress = left }
@@ -1219,6 +1253,7 @@ final class CameraModel: NSObject, ObservableObject {
         let wantRAW = proRAW && position == .back && !burst && !doubleExposure
         let flash = burst ? AVCaptureDevice.FlashMode.off : flashMode
         let isDouble = doubleExposure && !burst
+        let inRoll = RollStore.shared.active != nil
         if nightMode && !burst && !isDouble {
             captureNight(recipe: recipe, mode: mode, angle: angle)
             return
@@ -1286,11 +1321,15 @@ final class CameraModel: NSObject, ObservableObject {
                         self.firstExposureData = data
                         self.firstExposure = ghost
                         self.toast = L("First exposure taken — now take the second")
+                    case .success(.rolled(let n, let size)):
+                        if isDouble { self.clearDoubleExposure(); self.doubleExposure = false }
+                        self.rollShot(n, size)
                     case .failure(let error):
                         self.toast = error.localizedDescription
                     }
                 }
             }
+            processor.toRoll = inRoll && !hold
             DispatchQueue.main.sync { self.inFlight[uid] = processor }
             self.photoOutput.capturePhoto(with: photoSettings, delegate: processor)
         }

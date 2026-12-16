@@ -3,7 +3,7 @@ import UIKit
 
 /// Photo borders: Polaroid, Instax, thin white, 35mm film strip (with sprocket holes).
 enum FilmBorder: String, CaseIterable, Identifiable, Codable {
-    case polaroid, instax, white, film35
+    case polaroid, instax, white, film35, info
     var id: String { rawValue }
 
     var label: String {
@@ -12,6 +12,7 @@ enum FilmBorder: String, CaseIterable, Identifiable, Codable {
         case .instax: return "Instax"
         case .white: return L("White")
         case .film35: return "35mm"
+        case .info: return L("Camera info")
         }
     }
 
@@ -21,6 +22,7 @@ enum FilmBorder: String, CaseIterable, Identifiable, Codable {
         case .instax: return "rectangle.portrait.bottomhalf.filled"
         case .white: return "square"
         case .film35: return "film"
+        case .info: return "info.square"
         }
     }
 
@@ -31,6 +33,7 @@ enum FilmBorder: String, CaseIterable, Identifiable, Codable {
         case .instax: return (0.065, 0.10, 0.25)
         case .white: return (0.035, 0.035, 0.035)
         case .film35: return (0.0, 0.17, 0.17)
+        case .info: return (0.0, 0.0, 0.13)
         }
     }
 
@@ -40,6 +43,7 @@ enum FilmBorder: String, CaseIterable, Identifiable, Codable {
         case .instax: return CIColor(red: 0.975, green: 0.975, blue: 0.97)
         case .white: return CIColor(red: 1, green: 1, blue: 1)
         case .film35: return CIColor(red: 0.07, green: 0.055, blue: 0.045)
+        case .info: return CIColor(red: 1, green: 1, blue: 1)
         }
     }
 
@@ -65,7 +69,9 @@ enum FilmBorder: String, CaseIterable, Identifiable, Codable {
         out = photo.transformed(by: CGAffineTransform(translationX: left.rounded(), y: bottom.rounded()))
             .composited(over: out)
 
-        if let info, !info.isEmpty {
+        if self == .info {
+            out = infoBar(info ?? "", on: out, bottom: bottom, unit: unit)
+        } else if let info, !info.isEmpty {
             out = text(info, on: out, photo: e, left: left, bottom: bottom, top: top, portrait: portraitFilm, unit: unit)
         }
         return out.cropped(to: canvas)
@@ -120,6 +126,52 @@ enum FilmBorder: String, CaseIterable, Identifiable, Codable {
                     .cropped(to: CGRect(x: 0, y: y.rounded(), width: canvas.width, height: ceil(holeH)))
                 out = strip.composited(over: out)
             }
+        }
+        return out
+    }
+
+    // MARK: Camera-info bar: "Device|Look|specs|date"
+    private func infoBar(_ caption: String, on base: CIImage, bottom: CGFloat, unit: CGFloat) -> CIImage {
+        let parts = caption.components(separatedBy: "|") + ["", "", "", ""]
+        let canvas = base.extent
+        let big = unit * 0.034, small = unit * 0.022
+        func render(_ s: String, _ font: UIFont, _ color: UIColor, key: String) -> CIImage? {
+            guard !s.isEmpty else { return nil }
+            let str = NSAttributedString(string: s, attributes: [.font: font, .foregroundColor: color])
+            let ts = str.size()
+            let fmt = UIGraphicsImageRendererFormat()
+            fmt.scale = 1
+            fmt.opaque = false
+            return Self.cached("info-\(key)-\(Int(font.pointSize))-\(s)", {
+                UIGraphicsImageRenderer(size: CGSize(width: ceil(ts.width) + 2, height: ceil(ts.height) + 2),
+                                        format: fmt).image { _ in str.draw(at: CGPoint(x: 1, y: 1)) }.cgImage
+            }).map { CIImage(cgImage: $0) }
+        }
+        let dark = UIColor(white: 0.08, alpha: 1), grey = UIColor(white: 0.45, alpha: 1)
+        let device = render(parts[0], .systemFont(ofSize: big, weight: .bold), dark, key: "d")
+        let look = render(parts[1], .systemFont(ofSize: small, weight: .regular), grey, key: "l")
+        let specs = render(parts[2], .systemFont(ofSize: big * 0.82, weight: .semibold), dark, key: "s")
+        let date = render(parts[3], .systemFont(ofSize: small, weight: .regular), grey, key: "t")
+        let pad = canvas.width * 0.045
+        let mid = bottom / 2
+        var out = base
+        func place(_ img: CIImage?, x: CGFloat, y: CGFloat, right: Bool) {
+            guard let img else { return }
+            let px = right ? x - img.extent.width : x
+            out = img.transformed(by: CGAffineTransform(translationX: px.rounded(), y: y.rounded())).composited(over: out)
+        }
+        let gap = unit * 0.006
+        place(device, x: pad, y: mid + gap, right: false)
+        place(look, x: pad, y: mid - gap - (look?.extent.height ?? 0), right: false)
+        place(specs, x: canvas.width - pad, y: mid + gap, right: true)
+        place(date, x: canvas.width - pad, y: mid - gap - (date?.extent.height ?? 0), right: true)
+        // Thin divider before the right-hand block.
+        if let specs {
+            let w = max(specs.extent.width, date?.extent.width ?? 0)
+            let x = canvas.width - pad - w - unit * 0.025
+            let line = CIImage(color: CIColor(red: 0.8, green: 0.8, blue: 0.8))
+                .cropped(to: CGRect(x: x, y: mid - bottom * 0.22, width: max(1, unit * 0.002), height: bottom * 0.44))
+            out = line.composited(over: out)
         }
         return out
     }

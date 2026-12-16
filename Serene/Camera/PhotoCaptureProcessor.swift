@@ -15,6 +15,8 @@ enum CaptureOutcome {
     case saved(UIImage)
     /// First frame of a double exposure, kept for the second shot (data + ghost preview).
     case held(Data, UIImage)
+    /// Film roll: stored hidden inside the app (shots taken, roll size).
+    case rolled(Int, Int)
 }
 
 enum CaptureError: LocalizedError {
@@ -32,7 +34,7 @@ enum CaptureError: LocalizedError {
 /// Bake: only the filtered HEIC is stored (developed from the RAW when there is one).
 /// Editable: the untouched original (HEIC or DNG) is stored with the recipe + a rendered JPEG.
 final class PhotoCaptureProcessor: NSObject, AVCapturePhotoCaptureDelegate {
-    private let recipe: FilmRecipe
+    private var recipe: FilmRecipe
     private let mode: SaveMode
     private let context: CIContext
     private let queue: DispatchQueue
@@ -40,6 +42,8 @@ final class PhotoCaptureProcessor: NSObject, AVCapturePhotoCaptureDelegate {
     private let doubleFirst: Data?
     /// Night mode: the other frames of the burst, merged into this one.
     var nightFrames: [Data] = []
+    /// Film roll active: the photo is baked and kept hidden in the roll until it is developed.
+    var toRoll = false
     private let holdForDouble: Bool
 
     private var processedData: Data?
@@ -112,6 +116,12 @@ final class PhotoCaptureProcessor: NSObject, AVCapturePhotoCaptureDelegate {
         if image == nil { image = processed }
         guard var base = image else { completion(.failure(CaptureError.renderFailed)); return }
 
+        // Camera-info border: real EXIF (focal, aperture, shutter, ISO) from this photo.
+        if recipe.border == FilmBorder.info.rawValue, recipe.borderText != nil, let p = processed {
+            recipe.borderText = InfoCaption.make(look: FilmLook.find(recipe.lookID).name,
+                                                 properties: p.properties, date: Date())
+        }
+
         if !nightFrames.isEmpty {
             let others = nightFrames.compactMap { CIImage(data: $0, options: [.applyOrientationProperty: true]) }
             base = NightMerge.merge(base, others)
@@ -156,6 +166,16 @@ final class PhotoCaptureProcessor: NSObject, AVCapturePhotoCaptureDelegate {
             case .success: self.completion(.success(.saved(thumb)))
             case .failure(let e): self.completion(.failure(e))
             }
+        }
+
+        if toRoll {
+            guard let heic = context.heifRepresentation(of: final, format: .RGBA8, colorSpace: colorSpace, options: quality),
+                  let progress = RollStore.shared.addShot(heic) else {
+                completion(.failure(CaptureError.renderFailed)); return
+            }
+            if let m = liveMovie { try? FileManager.default.removeItem(at: m) }
+            completion(.success(.rolled(progress.0, progress.1)))
+            return
         }
 
         // Live Photo: filtered still (JPEG with the shared identifier) + filtered movie.
