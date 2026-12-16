@@ -1,4 +1,5 @@
 import Photos
+import CoreLocation
 import CoreImage
 import UIKit
 
@@ -87,6 +88,7 @@ final class PhotoLibrary {
         var id: String?
         try PHPhotoLibrary.shared().performChangesAndWait {
             let req = PHAssetCreationRequest.forAsset()
+            req.location = LocationTagger.shared.forPhoto
             build(req)
             id = req.placeholderForCreatedAsset?.localIdentifier
             if let album, let p = req.placeholderForCreatedAsset {
@@ -274,15 +276,16 @@ final class PhotoLibrary {
     }
 
     /// Developed roll: each file becomes a photo in the Serene album, dated when it was shot.
-    func saveRoll(_ files: [(URL, Date)], completion: @escaping (Bool) -> Void) {
+    func saveRoll(_ files: [(URL, Date, CLLocation?)], completion: @escaping (Bool) -> Void) {
         authorize { ok in
             guard ok else { completion(false); return }
             let album = self.album()
             PHPhotoLibrary.shared().performChanges({
                 var placeholders: [PHObjectPlaceholder] = []
-                for (url, date) in files {
+                for (url, date, loc) in files {
                     let req = PHAssetCreationRequest.forAsset()
                     req.creationDate = date
+                    req.location = loc
                     req.addResource(with: .photo, fileURL: url, options: nil)
                     if let p = req.placeholderForCreatedAsset { placeholders.append(p) }
                 }

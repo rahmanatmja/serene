@@ -323,6 +323,7 @@ struct CameraScreen: View {
                     if camera.doubleExposure { badge(camera.firstExposure == nil ? L("DOUBLE 1/2") : L("DOUBLE 2/2")) }
                     if camera.highRes && camera.captureMode == .photo && !camera.portraitMode { badge("48MP", dim: true) }
                     if camera.nightMode && camera.captureMode == .photo { badge(L("NIGHT"), dim: true) }
+                    if camera.dualMode && camera.captureMode == .photo { badge(L("DUAL"), dim: true) }
                     if camera.portraitMode && camera.depthSupported && camera.captureMode == .photo { badge(L("PORTRAIT"), dim: true) }
                     if camera.cinematic && camera.captureMode == .video { badge(L("CINEMATIC"), dim: true) }
                     if let b = camera.border.flatMap(FilmBorder.init(rawValue:)), camera.captureMode == .photo {
@@ -874,6 +875,9 @@ struct QuickPanel: View {
                     chip(L("Double exposure"), "circle.circle", camera.doubleExposure) { camera.doubleExposure.toggle() }
                     chip(L("Night"), "moon.stars", camera.nightMode) { camera.nightMode.toggle() }
                     chip(L("Film roll"), "film", RollStore.shared.active != nil) { openRoll() }
+                    if camera.position == .back {
+                        chip(L("Dual"), "person.crop.rectangle.stack", camera.dualMode) { camera.dualMode.toggle() }
+                    }
                     if camera.depthSupported {
                         chip(L("Portrait"), "person.and.background.dotted", camera.portraitMode) { camera.portraitMode.toggle() }
                     }

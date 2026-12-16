@@ -103,6 +103,11 @@ final class CameraModel: NSObject, ObservableObject {
         }
     }
     @Published private(set) var livePhotoSupported = false
+    /// Dual: back photo, then the front camera right after, combined (like BeReal).
+    @Published var dualMode = false {
+        didSet { if !dualMode { dualBackData = nil } }
+    }
+    private var dualBackData: Data?
     /// Night mode: several frames merged into one cleaner photo.
     @Published var nightMode = false
     @Published private(set) var nightProgress: Int = 0   // frames left while capturing (0 = idle)
@@ -366,6 +371,7 @@ final class CameraModel: NSObject, ObservableObject {
     // MARK: Lifecycle
     func start() {
         startMotion()
+        LocationTagger.shared.start()
         if !observingLibrary {
             observingLibrary = true
             PHPhotoLibrary.shared().register(self)
@@ -391,6 +397,7 @@ final class CameraModel: NSObject, ObservableObject {
     func stop() {
         if isRecording { stopRecording() }
         stopBurst()
+        LocationTagger.shared.stop()
         if motion.isDeviceMotionActive { motion.stopDeviceMotionUpdates() }
         cancelCountdown()
         sessionQueue.async {
@@ -1153,6 +1160,23 @@ final class CameraModel: NSObject, ObservableObject {
         photoOutput.maxPhotoDimensions = target
     }
 
+    // MARK: Dual (back + front)
+    private func continueDual(with backData: Data) {
+        dualBackData = backData
+        toast = L("Now smile — front camera…")
+        flipCamera()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.3) { [weak self] in
+            guard let self, self.dualBackData != nil else { return }
+            self.isCapturing = false
+            self.capture()
+        }
+    }
+
+    private func finishDual() {
+        dualBackData = nil
+        if position == .front { flipCamera() }
+    }
+
     // MARK: Film roll
     /// Shot stored in the roll: no thumbnail (you can't see it until it's developed).
     private func rollShot(_ n: Int, _ size: Int) {
@@ -1259,7 +1283,10 @@ final class CameraModel: NSObject, ObservableObject {
             return
         }
         let first = firstExposureData
-        let hold = isDouble && first == nil
+        let dualFirst = dualMode && !burst && !isDouble && dualBackData == nil && position == .back
+        let dualSecond = dualMode && dualBackData != nil && position == .front
+        let dualBack = dualSecond ? dualBackData : nil
+        let hold = (isDouble && first == nil) || dualFirst
 
         sessionQueue.async {
             var photoSettings: AVCapturePhotoSettings?
@@ -1293,7 +1320,7 @@ final class CameraModel: NSObject, ObservableObject {
                     photoSettings.embedsPortraitEffectsMatteInPhoto = true
                 }
             }
-            if self.photoOutput.isLivePhotoCaptureEnabled && !burst && !isDouble && photoSettings.rawPhotoPixelFormatType == 0 {
+            if self.photoOutput.isLivePhotoCaptureEnabled && !burst && !isDouble && !dualFirst && !dualSecond && photoSettings.rawPhotoPixelFormatType == 0 {
                 photoSettings.livePhotoMovieFileURL = FileManager.default.temporaryDirectory
                     .appendingPathComponent("live-src-\(photoSettings.uniqueID).mov")
             }
@@ -1306,7 +1333,7 @@ final class CameraModel: NSObject, ObservableObject {
                 recipe: recipe, mode: mode,
                 context: self.processingContext,
                 queue: self.processQueue,
-                doubleFirst: hold ? nil : first,
+                doubleFirst: hold ? nil : (isDouble ? first : nil),
                 holdForDouble: hold
             ) { [weak self] result in
                 DispatchQueue.main.async {
@@ -1317,18 +1344,24 @@ final class CameraModel: NSObject, ObservableObject {
                     case .success(.saved(let thumb)):
                         self.lastThumbnail = thumb
                         if isDouble { self.clearDoubleExposure(); self.doubleExposure = false }
+                        if dualSecond { self.finishDual() }
+                    case .success(.held(let data, _)) where dualFirst:
+                        self.continueDual(with: data)
                     case .success(.held(let data, let ghost)):
                         self.firstExposureData = data
                         self.firstExposure = ghost
                         self.toast = L("First exposure taken — now take the second")
                     case .success(.rolled(let n, let size)):
                         if isDouble { self.clearDoubleExposure(); self.doubleExposure = false }
+                        if dualSecond { self.finishDual() }
                         self.rollShot(n, size)
                     case .failure(let error):
                         self.toast = error.localizedDescription
+                        if dualSecond || dualFirst { self.finishDual() }
                     }
                 }
             }
+            processor.dualBack = dualBack
             processor.toRoll = inRoll && !hold
             DispatchQueue.main.sync { self.inFlight[uid] = processor }
             self.photoOutput.capturePhoto(with: photoSettings, delegate: processor)

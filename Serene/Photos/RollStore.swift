@@ -1,5 +1,6 @@
 import Foundation
 import Photos
+import CoreLocation
 import UserNotifications
 import UIKit
 
@@ -18,6 +19,8 @@ struct FilmRoll: Codable, Identifiable, Equatable {
     struct Shot: Codable, Equatable {
         var file: String
         var date: Date
+        var lat: Double? = nil
+        var lon: Double? = nil
     }
 
     var isFull: Bool { shots.count >= size }
@@ -64,7 +67,8 @@ final class RollStore: ObservableObject {
         let name = "\(rolls[i].id)-\(rolls[i].shots.count + 1).\(ext)"
         do { try data.write(to: folder.appendingPathComponent(name), options: .atomic) } catch { return nil }
         var roll = rolls[i]
-        roll.shots.append(.init(file: name, date: Date()))
+        let loc = LocationTagger.shared.forPhoto
+        roll.shots.append(.init(file: name, date: Date(), lat: loc?.coordinate.latitude, lon: loc?.coordinate.longitude))
         if roll.isFull { roll.finishedAt = Date() }
         let result = (roll.shots.count, roll.size)
         DispatchQueue.main.async {
@@ -87,12 +91,15 @@ final class RollStore: ObservableObject {
 
     /// Develop: move every shot into the Serene album (with its original date), then delete the hidden files.
     func develop(_ roll: FilmRoll, completion: @escaping (Bool) -> Void) {
-        let urls = roll.shots.map { (folder.appendingPathComponent($0.file), $0.date) }
+        let urls = roll.shots.map { s -> (URL, Date, CLLocation?) in
+            let loc = s.lat.flatMap { lat in s.lon.map { CLLocation(latitude: lat, longitude: $0) } }
+            return (folder.appendingPathComponent(s.file), s.date, loc)
+        }
         PhotoLibrary.shared.saveRoll(urls) { ok in
             DispatchQueue.main.async {
                 if ok, let i = self.rolls.firstIndex(where: { $0.id == roll.id }) {
                     self.rolls[i].developed = true
-                    for (u, _) in urls { try? FileManager.default.removeItem(at: u) }
+                    for (u, _, _) in urls { try? FileManager.default.removeItem(at: u) }
                     self.save()
                 }
                 completion(ok)

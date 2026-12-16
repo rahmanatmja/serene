@@ -40,6 +40,7 @@ targets:
         INFOPLIST_KEY_NSMicrophoneUsageDescription: Serene records sound in video mode.
         INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription: Serene saves your photos and videos to the library.
         INFOPLIST_KEY_NSPhotoLibraryUsageDescription: Serene opens the Serene album for its gallery and re-editing.
+        INFOPLIST_KEY_NSLocationWhenInUseUsageDescription: Serene adds where a photo was taken, so it can show it on the map.
         INFOPLIST_KEY_NSMotionUsageDescription: Serene uses motion to show the level in the viewfinder.
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait

@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct SettingsSheet: View {
+    @AppStorage("saveLocation") private var saveLocation = true
     @ObservedObject var camera: CameraModel
     @Environment(\.dismiss) private var dismiss
     @AppStorage("lang") private var lang = L10n.Lang.system.rawValue
@@ -42,6 +43,8 @@ struct SettingsSheet: View {
                     Toggle(L("Native lenses only"), isOn: $camera.nativeLensesOnly)
                     Toggle(L("Mirror front camera"), isOn: $camera.mirrorFront)
                     Toggle(L("Remember Adjust per look"), isOn: $camera.rememberAdjust)
+                    Toggle(L("Save location (for the map)"), isOn: $saveLocation)
+                        .onChange(of: saveLocation) { _, _ in LocationTagger.shared.start() }
                     Toggle("Apple ProRAW", isOn: $camera.proRAW)
                         .disabled(!camera.proRAWSupported)
                 } header: {

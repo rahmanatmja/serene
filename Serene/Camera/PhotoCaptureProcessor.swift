@@ -1,4 +1,5 @@
 import AVFoundation
+import CoreImage.CIFilterBuiltins
 import CoreImage
 import ImageIO
 import UIKit
@@ -44,6 +45,8 @@ final class PhotoCaptureProcessor: NSObject, AVCapturePhotoCaptureDelegate {
     var nightFrames: [Data] = []
     /// Film roll active: the photo is baked and kept hidden in the roll until it is developed.
     var toRoll = false
+    /// Dual: the back photo; this capture (front camera) is placed on it as a small picture.
+    var dualBack: Data?
     private let holdForDouble: Bool
 
     private var processedData: Data?
@@ -116,6 +119,10 @@ final class PhotoCaptureProcessor: NSObject, AVCapturePhotoCaptureDelegate {
         if image == nil { image = processed }
         guard var base = image else { completion(.failure(CaptureError.renderFailed)); return }
 
+        if let backData = dualBack, let back = CIImage(data: backData, options: [.applyOrientationProperty: true]) {
+            base = DualComposer.compose(back: back, front: base)
+        }
+
         // Camera-info border: real EXIF (focal, aperture, shutter, ISO) from this photo.
         if recipe.border == FilmBorder.info.rawValue, recipe.borderText != nil, let p = processed {
             recipe.borderText = InfoCaption.make(look: FilmLook.find(recipe.lookID).name,
@@ -127,7 +134,8 @@ final class PhotoCaptureProcessor: NSObject, AVCapturePhotoCaptureDelegate {
             base = NightMerge.merge(base, others)
         }
         // Portrait: background blur from the matte / depth embedded in the photo.
-        let mask = recipe.settings.portraitBlur > 0.01 ? processedData.flatMap(Portrait.mask(fromData:)) : nil
+        let mask = recipe.settings.portraitBlur > 0.01 && dualBack == nil
+            ? processedData.flatMap(Portrait.mask(fromData:)) : nil
 
         // Double exposure, shot 1: keep the photo and show it as a ghost.
         if holdForDouble, let data = processedData {
@@ -179,7 +187,7 @@ final class PhotoCaptureProcessor: NSObject, AVCapturePhotoCaptureDelegate {
         }
 
         // Live Photo: filtered still (JPEG with the shared identifier) + filtered movie.
-        if let movie = liveMovie, let id = liveID, doubleFirst == nil, nightFrames.isEmpty {
+        if let movie = liveMovie, let id = liveID, doubleFirst == nil, nightFrames.isEmpty, dualBack == nil {
             var liveProps = props
             var apple = liveProps[kCGImagePropertyMakerAppleDictionary as String] as? [String: Any] ?? [:]
             apple["17"] = id
@@ -207,7 +215,7 @@ final class PhotoCaptureProcessor: NSObject, AVCapturePhotoCaptureDelegate {
             return
         }
 
-        switch doubleFirst != nil || !nightFrames.isEmpty ? SaveMode.bake : mode {
+        switch doubleFirst != nil || !nightFrames.isEmpty || dualBack != nil ? SaveMode.bake : mode {
         case .bake:
             guard let heic = context.heifRepresentation(of: final, format: .RGBA8, colorSpace: colorSpace, options: quality) else {
                 completion(.failure(CaptureError.renderFailed)); return
@@ -243,5 +251,39 @@ final class PhotoCaptureProcessor: NSObject, AVCapturePhotoCaptureDelegate {
         let small = image.transformed(by: CGAffineTransform(scaleX: s, y: s))
         guard let cg = context.createCGImage(small, from: small.extent) else { return nil }
         return UIImage(cgImage: cg)
+    }
+}
+
+/// Back photo with the front-camera photo as a rounded inset in the top-left corner.
+enum DualComposer {
+    static func compose(back: CIImage, front: CIImage) -> CIImage {
+        let b = RecipeRenderer.normalized(back)
+        let f = RecipeRenderer.normalized(front)
+        let e = b.extent
+        let w = e.width * 0.3
+        let k = w / f.extent.width
+        let h = f.extent.height * k
+        let margin = e.width * 0.035
+        let radius = w * 0.1
+        let rect = CGRect(x: margin, y: e.height - margin - h, width: w, height: h)
+        let inset = f.transformed(by: CGAffineTransform(scaleX: k, y: k))
+            .transformed(by: CGAffineTransform(translationX: rect.minX, y: rect.minY))
+
+        let maskF = CIFilter.roundedRectangleGenerator()
+        maskF.extent = rect
+        maskF.radius = Float(radius)
+        maskF.color = .white
+        let ringF = CIFilter.roundedRectangleGenerator()
+        let ring = rect.insetBy(dx: -e.width * 0.005, dy: -e.width * 0.005)
+        ringF.extent = ring
+        ringF.radius = Float(radius * 1.1)
+        ringF.color = CIColor(red: 0, green: 0, blue: 0)
+        guard let mask = maskF.outputImage, let border = ringF.outputImage else { return b }
+        let withRing = border.composited(over: b)
+        let blend = CIFilter.blendWithMask()
+        blend.inputImage = inset
+        blend.backgroundImage = withRing
+        blend.maskImage = mask
+        return (blend.outputImage ?? withRing).cropped(to: e)
     }
 }
