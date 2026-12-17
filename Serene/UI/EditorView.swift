@@ -286,6 +286,7 @@ struct EditorView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .clipped()
             .contentShape(Rectangle())
             .onLongPressGesture(minimumDuration: 60, maximumDistance: 40, pressing: { down in
                 if down { UISelectionFeedbackGenerator().selectionChanged() }

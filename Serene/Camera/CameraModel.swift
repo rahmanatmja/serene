@@ -1165,10 +1165,14 @@ final class CameraModel: NSObject, ObservableObject {
         dualBackData = backData
         toast = L("Now smile — front camera…")
         flipCamera()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.3) { [weak self] in
-            guard let self, self.dualBackData != nil else { return }
-            self.isCapturing = false
-            self.capture()
+        // Queued after the camera switch on the session queue, so it runs as soon as the front camera is live;
+        // a short pause lets exposure settle on the face.
+        sessionQueue.async {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+                guard let self, self.dualBackData != nil else { return }
+                self.isCapturing = false
+                self.capture()
+            }
         }
     }
 

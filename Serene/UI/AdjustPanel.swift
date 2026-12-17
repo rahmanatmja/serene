@@ -108,6 +108,14 @@ struct AdjustPanel: View {
                         .font(.system(size: 12, weight: .medium).monospacedDigit())
                         .frame(width: 44, alignment: .trailing)
                 }
+                .contentShape(Rectangle())
+                // Double-tap the slider to put it back to the look's value.
+                .simultaneousGesture(TapGesture(count: 2).onEnded {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    withAnimation(.easeOut(duration: 0.15)) {
+                        settings[keyPath: path] = FilmLook.find(lookID).defaults[keyPath: path]
+                    }
+                })
                 .padding(.horizontal, 20)
             } else if row.id == "curve" {
                 CurveEditor(values: $settings.curve)
@@ -135,7 +143,8 @@ struct AdjustPanel: View {
                 }
             }
         }
-        .frame(height: ["curve", "hsl", "split"].contains(selected) ? 170 : 84)
+        .frame(height: ["curve", "hsl", "split"].contains(selected) ? 214 : 84, alignment: .top)
+        .clipped()
         .animation(.easeOut(duration: 0.15), value: selected)
         .alert(L("Save preset"), isPresented: $naming) {
             TextField(L("Preset name"), text: $presetName)

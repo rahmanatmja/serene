@@ -119,6 +119,8 @@ struct GalleryView: View {
     @State private var importing: ImportedPhoto?
     @State private var loadingImport = false
     @State private var selecting = false
+    @State private var showRolls = false
+    @State private var showMap = false
     @State private var selected: Set<String> = []
     @State private var batchProgress: String?
 
@@ -154,7 +156,8 @@ struct GalleryView: View {
                         Color.clear.frame(height: 1).id("bottom")
                     }
                     .defaultScrollAnchor(.bottom)
-                    .onChange(of: model.items.count) { _, _ in proxy.scrollTo("bottom", anchor: .bottom) }
+                    .onChange(of: model.items.count) { _, _ in scrollToNewest(proxy) }
+                    .onAppear { scrollToNewest(proxy) }
                     .onChange(of: model.filter) { _, _ in proxy.scrollTo("bottom", anchor: .bottom) }
                     }
                 }
@@ -187,16 +190,13 @@ struct GalleryView: View {
             }
             .navigationTitle("Serene")
             .navigationBarTitleDisplayMode(.inline)
+            .navigationDestination(isPresented: $showRolls) { RollsView() }
+            .navigationDestination(isPresented: $showMap) { PhotoMapView(items: model.all) }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button { onClose() } label: { Image(systemName: "camera") }
                 }
                 ToolbarItemGroup(placement: .primaryAction) {
-                    NavigationLink { RollsView() } label: {
-                        Image(systemName: RollStore.shared.rolls.contains { !$0.developed && $0.isReady }
-                              ? "film.fill" : "film")
-                    }
-                    NavigationLink { PhotoMapView(items: model.all) } label: { Image(systemName: "map") }
                     if !model.all.isEmpty {
                         Button(selecting ? L("Done") : L("Select")) {
                             selecting.toggle()
@@ -206,9 +206,20 @@ struct GalleryView: View {
                     PhotosPicker(selection: $pickerItem, matching: .images, photoLibrary: .shared()) {
                         Image(systemName: "plus")
                     }
-                    Button {
-                        if let url = URL(string: "photos-redirect://") { UIApplication.shared.open(url) }
-                    } label: { Image(systemName: "photo.on.rectangle") }
+                    // Less-used places in one menu, so the bar isn't crowded.
+                    Menu {
+                        Button { showRolls = true } label: {
+                            Label(L("Film rolls"), systemImage: RollStore.shared.rolls.contains { !$0.developed && $0.isReady }
+                                  ? "film.fill" : "film")
+                        }
+                        Button { showMap = true } label: { Label(L("Map"), systemImage: "map") }
+                        Button {
+                            if let url = URL(string: "photos-redirect://") { UIApplication.shared.open(url) }
+                        } label: { Label(L("Open Photos app"), systemImage: "photo.on.rectangle") }
+                    } label: {
+                        Image(systemName: RollStore.shared.rolls.contains { !$0.developed && $0.isReady }
+                              ? "ellipsis.circle.fill" : "ellipsis.circle")
+                    }
                 }
             }
         }
@@ -238,6 +249,15 @@ struct GalleryView: View {
 }
 
 extension GalleryView {
+    /// Newest photos are at the bottom: jump there once the grid has laid out.
+    func scrollToNewest(_ proxy: ScrollViewProxy) {
+        for delay in [0.05, 0.3] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                proxy.scrollTo("bottom", anchor: .bottom)
+            }
+        }
+    }
+
     func dayHeader(_ title: String) -> some View {
         Text(title)
             .font(.system(size: 13, weight: .semibold))

@@ -72,12 +72,15 @@ struct FilmPreview: UIViewRepresentable {
                 let rect = camera.previewPhotoRect(in: target).integral.intersection(img.extent)
                 var framed = b.apply(to: img.cropped(to: rect),
                                      info: camera.borderInfo ? camera.borderCaption : nil)
+                // Fit into the space between the badges (top) and the lens / EV buttons (bottom).
                 let fe = framed.extent
-                let k = min(target.width / fe.width, target.height / fe.height) * 0.96
+                let top = target.height * 0.07, bottom = target.height * 0.16
+                let room = CGSize(width: target.width * 0.94, height: target.height - top - bottom)
+                let k = min(room.width / fe.width, room.height / fe.height)
                 framed = framed.transformed(by: CGAffineTransform(scaleX: k, y: k))
                 framed = framed.transformed(by: CGAffineTransform(
                     translationX: (target.width - framed.extent.width) / 2 - framed.extent.minX,
-                    y: (target.height - framed.extent.height) / 2 - framed.extent.minY))
+                    y: bottom + (room.height - framed.extent.height) / 2 - framed.extent.minY))
                 img = framed.composited(over: CIImage(color: CIColor(red: 0.05, green: 0.05, blue: 0.05))
                     .cropped(to: CGRect(origin: .zero, size: target)))
             }
