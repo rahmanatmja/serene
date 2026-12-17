@@ -121,6 +121,7 @@ struct GalleryView: View {
     @State private var selecting = false
     @State private var showRolls = false
     @State private var showMap = false
+    @State private var showImport = false
     @State private var selected: Set<String> = []
     @State private var batchProgress: String?
 
@@ -152,7 +153,7 @@ struct GalleryView: View {
                                     }
                                 }
                             }
-                            Color.clear.frame(height: 8).id("bottom")
+                            Color.clear.frame(height: 96).id("bottom")   // room for the floating camera button
                         }
                     }
                     .onChange(of: model.items.count) { _, _ in scrollToNewest(proxy) }
@@ -161,17 +162,22 @@ struct GalleryView: View {
                     }
                 }
             }
-            .safeAreaInset(edge: .bottom) {
-                if selecting {
-                    selectionBar
-                } else if !model.denied && !model.all.isEmpty {
-                    Picker("", selection: $model.filter) {
-                        ForEach(GalleryFilter.allCases) { f in Text(L(f.rawValue)).tag(f) }
+            .safeAreaInset(edge: .top, spacing: 0) { floatingTop }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if selecting { selectionBar }
+            }
+            .overlay(alignment: .bottomLeading) {
+                if !selecting {
+                    Button { onClose() } label: {
+                        Image(systemName: "camera.fill")
+                            .font(.system(size: 24))
+                            .foregroundStyle(.black)
+                            .frame(width: 70, height: 70)
+                            .background(Circle().fill(Color.white.opacity(0.9)))
+                            .shadow(color: .black.opacity(0.4), radius: 10, y: 4)
                     }
-                    .pickerStyle(.segmented)
-                    .padding(.horizontal, 50)
-                    .padding(.vertical, 10)
-                    .background(.ultraThinMaterial)
+                    .padding(.leading, 26)
+                    .padding(.bottom, 14)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -187,40 +193,9 @@ struct GalleryView: View {
                     .background(RoundedRectangle(cornerRadius: 16).fill(.ultraThinMaterial))
                 }
             }
-            .navigationTitle("Serene")
-            .navigationBarTitleDisplayMode(.inline)
+            .toolbar(.hidden, for: .navigationBar)
             .navigationDestination(isPresented: $showRolls) { RollsView() }
             .navigationDestination(isPresented: $showMap) { PhotoMapView(items: model.all) }
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button { onClose() } label: { Image(systemName: "camera") }
-                }
-                ToolbarItemGroup(placement: .primaryAction) {
-                    if !model.all.isEmpty {
-                        Button(selecting ? L("Done") : L("Select")) {
-                            selecting.toggle()
-                            selected = []
-                        }
-                    }
-                    PhotosPicker(selection: $pickerItem, matching: .images, photoLibrary: .shared()) {
-                        Image(systemName: "plus")
-                    }
-                    // Less-used places in one menu, so the bar isn't crowded.
-                    Menu {
-                        Button { showRolls = true } label: {
-                            Label(L("Film rolls"), systemImage: RollStore.shared.rolls.contains { !$0.developed && $0.isReady }
-                                  ? "film.fill" : "film")
-                        }
-                        Button { showMap = true } label: { Label(L("Map"), systemImage: "map") }
-                        Button {
-                            if let url = URL(string: "photos-redirect://") { UIApplication.shared.open(url) }
-                        } label: { Label(L("Open Photos app"), systemImage: "photo.on.rectangle") }
-                    } label: {
-                        Image(systemName: RollStore.shared.rolls.contains { !$0.developed && $0.isReady }
-                              ? "ellipsis.circle.fill" : "ellipsis.circle")
-                    }
-                }
-            }
         }
         .onAppear { model.load() }
         .onChange(of: model.all.map(\.id)) { _, ids in selected.formIntersection(ids) }
@@ -248,6 +223,63 @@ struct GalleryView: View {
 }
 
 extension GalleryView {
+    /// Floating controls over the grid: menu · filter · select (like Dazz).
+    var floatingTop: some View {
+        let rollReady = RollStore.shared.rolls.contains { !$0.developed && $0.isReady }
+        return HStack {
+            Menu {
+                Button { showImport = true } label: { Label(L("Import photo"), systemImage: "plus") }
+                Button { showRolls = true } label: {
+                    Label(L("Film rolls"), systemImage: rollReady ? "film.fill" : "film")
+                }
+                Button { showMap = true } label: { Label(L("Map"), systemImage: "map") }
+                Button {
+                    if let url = URL(string: "photos-redirect://") { UIApplication.shared.open(url) }
+                } label: { Label(L("Open Photos app"), systemImage: "photo.on.rectangle") }
+            } label: {
+                Image(systemName: rollReady ? "ellipsis.circle.fill" : "ellipsis")
+                    .font(.system(size: 18, weight: .semibold))
+                    .frame(width: 50, height: 50)
+                    .background(Circle().fill(.ultraThinMaterial))
+            }
+            Spacer()
+            Menu {
+                Picker("", selection: $model.filter) {
+                    ForEach(GalleryFilter.allCases) { f in Text(filterName(f)).tag(f) }
+                }
+            } label: {
+                HStack(spacing: 8) {
+                    Text(filterName(model.filter)).font(.system(size: 17, weight: .semibold))
+                    Image(systemName: "chevron.down").font(.system(size: 13, weight: .bold))
+                }
+                .padding(.horizontal, 20)
+                .frame(height: 50)
+                .background(Capsule().fill(.ultraThinMaterial))
+            }
+            Spacer()
+            Button {
+                selecting.toggle()
+                selected = []
+            } label: {
+                Image(systemName: selecting ? "xmark" : "checkmark.square")
+                    .font(.system(size: 18, weight: .semibold))
+                    .frame(width: 50, height: 50)
+                    .background(Circle().fill(.ultraThinMaterial))
+            }
+            .disabled(model.all.isEmpty)
+        }
+        .foregroundStyle(.white)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 6)
+        .background(LinearGradient(colors: [.black.opacity(0.7), .clear], startPoint: .top, endPoint: .bottom)
+            .ignoresSafeArea(edges: .top))
+        .photosPicker(isPresented: $showImport, selection: $pickerItem, matching: .images, photoLibrary: .shared())
+    }
+
+    func filterName(_ f: GalleryFilter) -> String {
+        f == .all ? L("All photos") : L(f.rawValue)
+    }
+
     /// Newest photos are at the bottom: jump there once the grid has laid out.
     func scrollToNewest(_ proxy: ScrollViewProxy) {
         for delay in [0.05, 0.25, 0.6] {

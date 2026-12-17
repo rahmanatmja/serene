@@ -3,6 +3,8 @@ import AVFoundation
 import AVKit
 import PhotosUI
 
+enum Tray { case focal, ev, temp }
+
 enum ManualControl: String, CaseIterable, Identifiable {
     case iso = "ISO", shutter = "S", wb = "WB", focus = "MF"
     var id: String { rawValue }
@@ -20,13 +22,14 @@ struct CameraScreen: View {
     @State private var focusPoint: CGPoint?
     @State private var focusToken = 0
     @State private var draggingExposure = false
-    @State private var showTemp = false
-    @State private var showEV = false
+    /// Which control is open below the card (Dazz-style): focal lengths, exposure or temperature.
+    @State private var tray: Tray? = nil
+    @State private var showRatio = false
+    @State private var showModes = false
     @State private var showSettings = false
     @State private var showGallery = false
     @State private var showLooks = false
     @State private var showQuick = false
-    @State private var panelHeight: CGFloat = 400
     @State private var showRoll = false
     @ObservedObject private var rolls = RollStore.shared
     @State private var manualControl: ManualControl? = nil
@@ -54,8 +57,9 @@ struct CameraScreen: View {
                     .ignoresSafeArea()
                 VStack(spacing: 14) {
                     Spacer()
-                    iconRow
+                    iconRow.frame(height: 64)
                     bottomRow
+                    modeSwitch
                 }
                 .padding(.bottom, 8)
                 .padding(.top, 40)
@@ -67,45 +71,38 @@ struct CameraScreen: View {
                 }
             } else {
                 // Compact: card + icons + shutter row grouped together.
-                VStack(spacing: 18) {
+                VStack(spacing: 0) {
                     Spacer(minLength: 0)
                     viewfinder(topInset: 12, bottomInset: 14)
                         .aspectRatio(cardAspect, contentMode: .fit)
-                        .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
-                        .padding(.horizontal, 14)
-                    iconRow
+                        .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
+                        .padding(.horizontal, 16)
+                    Spacer(minLength: 0).frame(maxHeight: 26)
+                    iconRow.frame(height: 64)
+                    Spacer(minLength: 0).frame(maxHeight: 22)
                     bottomRow
+                    modeSwitch.padding(.top, 10)
                     Spacer(minLength: 0)
                 }
-                .padding(.bottom, 6)
+                .padding(.bottom, 4)
             }
 
             if showQuick {
-                Color.black.opacity(0.35).ignoresSafeArea()
-                    .onTapGesture { withAnimation(.easeOut(duration: 0.18)) { showQuick = false } }
+                Color.black.opacity(0.001).ignoresSafeArea()
+                    .onTapGesture { withAnimation(.easeOut(duration: 0.15)) { showQuick = false } }
                 VStack {
-                    // Scrolls only when the panel is taller than the screen, and never past its end.
-                    ScrollView {
-                        QuickPanel(camera: camera, showGrid: $showGrid, showLevel: $showLevel, openSettings: {
-                            showQuick = false
-                            showSettings = true
-                        }, openRoll: {
-                            showQuick = false
-                            showRoll = true
-                        })
-                        .background(GeometryReader { g in
-                            Color.clear.preference(key: PanelHeightKey.self, value: g.size.height)
-                        })
+                    HStack {
+                        Spacer()
+                        MorePopover(camera: camera, showGrid: $showGrid,
+                                    openRatio: { showQuick = false; showRatio = true },
+                                    openModes: { showQuick = false; showModes = true },
+                                    openSettings: { showQuick = false; showSettings = true })
                     }
-                    .scrollBounceBehavior(.basedOnSize)
-                    .frame(height: min(panelHeight, root.size.height * 0.8))
-                    .onPreferenceChange(PanelHeightKey.self) { panelHeight = $0 }
-                    .padding(.top, root.safeAreaInsets.top + 8)
-                    .padding(.horizontal, 12)
                     Spacer()
                 }
-                .ignoresSafeArea(edges: .top)
-                .transition(.move(edge: .top).combined(with: .opacity))
+                .padding(.top, camera.fullLayout ? root.safeAreaInsets.top + 50 : root.size.height * 0.12)
+                .padding(.horizontal, 22)
+                .transition(.scale(scale: 0.85, anchor: .topTrailing).combined(with: .opacity))
             }
 
             HardwareShutter { if !showGallery && importing == nil { shoot() } }
@@ -151,6 +148,18 @@ struct CameraScreen: View {
                 .preferredColorScheme(.dark)
         }
         .sheet(isPresented: $showRoll) { RollSheet(camera: camera) }
+        .sheet(isPresented: $showRatio) {
+            RatioSheet(camera: camera)
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+                .preferredColorScheme(.dark)
+        }
+        .sheet(isPresented: $showModes) {
+            ModeSheet(camera: camera, openRoll: { showModes = false; DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { showRoll = true } })
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+                .preferredColorScheme(.dark)
+        }
         .sheet(isPresented: $showSettings) {
             SettingsSheet(camera: camera)
                 .presentationDetents([.medium, .large])
@@ -189,7 +198,7 @@ struct CameraScreen: View {
                     CameraGestureLayer(
                         onTap: { p, s in
                             if showLooks { showLooks = false; return }
-                            if showTemp || showEV { withAnimation { showTemp = false; showEV = false }; return }
+                            if tray != nil { withAnimation(.easeOut(duration: 0.2)) { tray = nil }; return }
                             focus(at: p, in: s, lock: false)
                         },
                         onLongPress: { p, s in focus(at: p, in: s, lock: true) },
@@ -372,13 +381,112 @@ struct CameraScreen: View {
             .foregroundStyle(dim ? Color.white : .black)
     }
 
+    /// Three small controls in the card. Tapping one opens its control below the card (where the icons are).
     private var bottomPills: some View {
         VStack(spacing: 10) {
             Spacer()
             if camera.manualMode { manualBar }
-            if showEV {
-                HStack(spacing: 10) {
-                    Text("−2").font(.system(size: 11, weight: .semibold))
+            HStack(spacing: 10) {
+                trayButton(.temp) {
+                    Image(systemName: "thermometer.medium").font(.system(size: 16, weight: .semibold))
+                        .frame(width: 46, height: 46)
+                        .background(Circle().fill(abs(camera.settings.temperature) > 0.02 ? Color.white : .black.opacity(0.5)))
+                        .foregroundStyle(abs(camera.settings.temperature) > 0.02 ? Color.black : .white)
+                }
+                if camera.lensPresets.count > 1 || camera.position == .back {
+                    trayButton(.focal) {
+                        Text(focalLabel(camera.zoomDisplay))
+                            .font(.system(size: 17, weight: .semibold).monospacedDigit())
+                            .foregroundStyle(.white)
+                            .frame(width: 46, height: 46)
+                            .background(Circle().fill(.black.opacity(0.5)))
+                    }
+                }
+                trayButton(.ev) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "sun.max").font(.system(size: 15, weight: .semibold))
+                        Text(abs(camera.exposureBias) < 0.05 ? "0" : String(format: "%+.1f", camera.exposureBias))
+                            .font(.system(size: 17, weight: .semibold).monospacedDigit())
+                    }
+                    .foregroundStyle(abs(camera.exposureBias) >= 0.05 ? Color.yellow : .white)
+                    .padding(.horizontal, 16)
+                    .frame(height: 46)
+                    .background(Capsule().fill(.black.opacity(0.5)))
+                }
+            }
+            .padding(.bottom, 14)
+        }
+    }
+
+    /// A card control; while its tray is open it turns into a "close" chevron.
+    private func trayButton<C: View>(_ t: Tray, @ViewBuilder _ label: () -> C) -> some View {
+        Button {
+            UISelectionFeedbackGenerator().selectionChanged()
+            withAnimation(.easeOut(duration: 0.2)) { tray = tray == t ? nil : t }
+        } label: {
+            if tray == t {
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 17, weight: .bold))
+                    .foregroundStyle(.white)
+                    .frame(width: 46, height: 46)
+                    .background(Circle().fill(.black.opacity(0.5)))
+            } else {
+                label()
+            }
+        }
+        .buttonStyle(.plain)
+    }
+
+    /// 35mm-equivalent name for a zoom: 13 / 24 / 35 / 50 / 77 on the back camera.
+    private func focalLabel(_ z: CGFloat) -> String {
+        if camera.position == .front { return "\(Int((23 * z).rounded()))" }
+        if abs(z - 0.5) < 0.03 { return "13" }
+        if abs(z - 3) < 0.05 { return "77" }
+        return "\(Int((24 * z).rounded()))"
+    }
+
+    /// Focal stops offered in the tray: the lenses plus 35 and 50 (digital).
+    private var focalStops: [(z: CGFloat, mult: String?)] {
+        let lenses = camera.lensPresets
+        if camera.position == .front { return lenses.map { ($0, nil) } }
+        var out: [(CGFloat, String?)] = []
+        if lenses.contains(where: { abs($0 - 0.5) < 0.01 }) { out.append((0.5, ".5x")) }
+        out.append((1, "1x"))
+        out.append((35.0 / 24, nil))
+        out.append((50.0 / 24, nil))
+        if lenses.contains(where: { abs($0 - 3) < 0.01 }) { out.append((3, "3x")) }
+        else if lenses.contains(where: { abs($0 - 2) < 0.01 }) { out.append((2, "2x")) }
+        return out
+    }
+
+    // MARK: Trays (below the card)
+    @ViewBuilder
+    private var trayView: some View {
+        switch tray {
+        case .focal:
+            HStack(spacing: 14) {
+                ForEach(focalStops, id: \.z) { stop in
+                    let on = abs(camera.zoomDisplay - stop.z) < 0.03
+                    Button { camera.setZoom(stop.z) } label: {
+                        VStack(spacing: -2) {
+                            Text(focalLabel(stop.z)).font(.system(size: 19, weight: .medium).monospacedDigit())
+                            if let m = stop.mult { Text(m).font(.system(size: 10, weight: .semibold)) }
+                        }
+                        .foregroundStyle(on ? Color.black : .white)
+                        .frame(width: 54, height: 54)
+                        .background(Circle().fill(on ? Color.white : Color.white.opacity(0.14)))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        case .ev:
+            HStack(spacing: 12) {
+                roundTool("arrow.uturn.backward") { camera.resetExposure() }
+                roundTool(nil, text: "A", on: abs(camera.exposureBias) < 0.05) { camera.setExposureBias(0) }
+                VStack(spacing: 4) {
+                    Text(String(format: "%.1f", camera.exposureBias))
+                        .font(.system(size: 13, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(.white)
                     Slider(value: Binding(
                         get: { Double(camera.exposureBias) },
                         set: { v in
@@ -388,76 +496,51 @@ struct CameraScreen: View {
                             }
                             camera.setExposureBias(abs(snapped) < 0.05 ? 0 : snapped)
                         }), in: -2...2)
-                        .tint(.yellow)
-                    Text("+2").font(.system(size: 11, weight: .semibold))
-                }
-                .foregroundStyle(.white)
-                .padding(.horizontal, 14).padding(.vertical, 8)
-                .background(Capsule().fill(.black.opacity(0.5)))
-                .padding(.horizontal, 36)
-                .transition(.opacity.combined(with: .move(edge: .bottom)))
-            }
-            if showTemp {
-                HStack(spacing: 10) {
-                    Image(systemName: "snowflake").font(.system(size: 12))
-                    Slider(value: $camera.settings.temperature, in: -1...1)
                         .tint(.white)
-                    Image(systemName: "sun.max").font(.system(size: 12))
-                }
-                .foregroundStyle(.white)
-                .padding(.horizontal, 14).padding(.vertical, 8)
-                .background(Capsule().fill(.black.opacity(0.5)))
-                .padding(.horizontal, 36)
-                .transition(.opacity.combined(with: .move(edge: .bottom)))
-            }
-            HStack(spacing: 8) {
-                Button {
-                    withAnimation(.easeOut(duration: 0.2)) { showTemp.toggle(); showEV = false }
-                } label: {
-                    pill(active: showTemp || abs(camera.settings.temperature) > 0.02) {
-                        Image(systemName: "thermometer.medium").font(.system(size: 15, weight: .semibold))
-                    }
-                }
-                if camera.lensPresets.count > 1 {
-                    lensButtons
-                }
-                pill(wide: true, active: showEV, activeColor: .yellow) {
-                    HStack(spacing: 6) {
-                        Image(systemName: "plusminus.circle").font(.system(size: 14, weight: .semibold))
-                        Text(abs(camera.exposureBias) < 0.05 ? "0" : String(format: "%+.1f", camera.exposureBias))
-                            .font(.system(size: 15, weight: .semibold).monospacedDigit())
-                    }
-                }
-                .onTapGesture { withAnimation(.easeOut(duration: 0.2)) { showEV.toggle(); showTemp = false } }
-                .onLongPressGesture(minimumDuration: 0.5) {
-                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    camera.resetExposure()
                 }
             }
-            .padding(.bottom, 14)
+            .padding(.horizontal, 22)
+        case .temp:
+            HStack(spacing: 12) {
+                VStack(spacing: 4) {
+                    Text("\(kelvin(camera.settings.temperature))K")
+                        .font(.system(size: 13, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(.white)
+                    ZStack {
+                        LinearGradient(colors: [Color(red: 0.4, green: 0.5, blue: 1), Color(red: 0.95, green: 0.6, blue: 0.35)],
+                                       startPoint: .leading, endPoint: .trailing)
+                            .frame(height: 34).clipShape(Capsule())
+                        Slider(value: $camera.settings.temperature, in: -1...1).tint(.clear).padding(.horizontal, 6)
+                    }
+                }
+                roundTool(nil, text: "A", on: abs(camera.settings.temperature) < 0.02) { camera.settings.temperature = 0 }
+                roundTool("sun.max", on: abs(camera.settings.temperature - 0.25) < 0.02) { camera.settings.temperature = 0.25 }
+                roundTool("lightbulb", on: abs(camera.settings.temperature + 0.5) < 0.02) { camera.settings.temperature = -0.5 }
+            }
+            .padding(.horizontal, 22)
+        case .none:
+            EmptyView()
         }
     }
 
-    // MARK: Lens buttons (.5 / 1 / 2 / 3)
-    private var lensButtons: some View {
-        let presets = camera.lensPresets
-        let z = camera.zoomDisplay
-        let active = presets.last { $0 <= z + 0.02 } ?? presets.first ?? 1
-        return HStack(spacing: 2) {
-            ForEach(presets, id: \.self) { p in
-                let on = p == active
-                Button { camera.setZoom(p) } label: {
-                    Text(on ? zoomLabel(z, short: false) : zoomLabel(p, short: true))
-                        .font(.system(size: on ? 13 : 11, weight: .bold).monospacedDigit())
-                        .foregroundStyle(on ? Color.yellow : .white)
-                        .frame(width: on ? 38 : 30, height: on ? 38 : 30)
-                        .background(Circle().fill(.black.opacity(on ? 0.6 : 0.45)))
-                }
+    /// Kelvin shown for the look's warmth slider (warmer look = lower colour temperature light).
+    private func kelvin(_ t: Double) -> Int { Int((5500 + t * 2500) / 50) * 50 }
+
+    private func roundTool(_ icon: String?, text: String? = nil, on: Bool = false,
+                           _ action: @escaping () -> Void) -> some View {
+        Button {
+            UISelectionFeedbackGenerator().selectionChanged()
+            action()
+        } label: {
+            Group {
+                if let icon { Image(systemName: icon).font(.system(size: 18, weight: .semibold)) }
+                else { Text(text ?? "").font(.system(size: 20, weight: .medium)) }
             }
+            .foregroundStyle(on ? Color.black : .white)
+            .frame(width: 50, height: 50)
+            .background(Circle().fill(on ? Color.white : Color.white.opacity(0.14)))
         }
-        .padding(3)
-        .background(Capsule().fill(.black.opacity(0.35)))
-        .animation(.easeOut(duration: 0.15), value: active)
+        .buttonStyle(.plain)
     }
 
     private func zoomLabel(_ z: CGFloat, short: Bool) -> String {
@@ -605,73 +688,73 @@ struct CameraScreen: View {
         String(format: "%02d:%02d", s / 60, s % 60)
     }
 
-    // MARK: Icon row
+    // MARK: Icon row (5 icons, like Dazz) — replaced by the open tray
+    @ViewBuilder
     private var iconRow: some View {
-        HStack(spacing: 0) {
-            PhotosPicker(selection: $pickerItem, matching: .images, photoLibrary: .shared()) {
-                icon("photo.badge.plus")
-            }
-            Button { camera.cycleTimer() } label: {
-                ZStack(alignment: .topTrailing) {
-                    icon("timer", on: camera.timerSeconds > 0)
-                    if camera.timerSeconds > 0 {
-                        Text("\(camera.timerSeconds)")
-                            .font(.system(size: 9, weight: .bold))
-                            .foregroundStyle(.black)
-                            .padding(3)
-                            .background(Circle().fill(Color.yellow))
-                            .offset(x: -14, y: -2)
-                    }
+        if tray != nil {
+            trayView.transition(.opacity)
+        } else {
+            HStack(spacing: 0) {
+                PhotosPicker(selection: $pickerItem, matching: .images, photoLibrary: .shared()) {
+                    icon("photo.badge.plus")
                 }
-            }
-            .disabled(camera.captureMode != .photo)
-            Button { camera.cycleBurst() } label: {
-                ZStack(alignment: .topTrailing) {
-                    icon("square.stack.3d.down.right", on: camera.burstShots > 0)
-                    if camera.burstShots > 0 {
-                        Text("\(camera.burstShots)")
-                            .font(.system(size: 9, weight: .bold))
-                            .foregroundStyle(.black)
-                            .padding(3)
-                            .background(Circle().fill(Color.yellow))
-                            .offset(x: -12, y: -2)
-                    }
-                }
-            }
-            .disabled(camera.captureMode != .photo)
-            if camera.livePhotoSupported {
-                Button {
-                    camera.livePhoto.toggle()
-                    camera.toast = camera.livePhoto ? L("Live Photo on") : L("Live Photo off")
-                } label: {
-                    icon(camera.livePhoto ? "livephoto" : "livephoto.slash", on: camera.livePhoto)
+                Button { camera.doubleExposure.toggle() } label: {
+                    icon("square.on.square", on: camera.doubleExposure)
                 }
                 .disabled(camera.captureMode != .photo)
+                Button { camera.cycleTimer() } label: {
+                    ZStack(alignment: .topTrailing) {
+                        icon("timer", on: camera.timerSeconds > 0)
+                        if camera.timerSeconds > 0 {
+                            Text("\(camera.timerSeconds)")
+                                .font(.system(size: 9, weight: .bold))
+                                .foregroundStyle(.black)
+                                .padding(3)
+                                .background(Circle().fill(Color.yellow))
+                                .offset(x: -14, y: -2)
+                        }
+                    }
+                }
+                .disabled(camera.captureMode != .photo)
+                Button {
+                    camera.cycleFlash()
+                    camera.toast = L(flashName)
+                } label: {
+                    icon(flashIcon, on: camera.flashMode != .off)
+                }
+                .disabled(!camera.flashSupported || camera.captureMode != .photo)
+                Button { camera.flipCamera() } label: {
+                    icon("arrow.triangle.2.circlepath")
+                }
+                .disabled(camera.isRecording)
             }
-            Button {
-                camera.cycleFlash()
-                camera.toast = L(flashName)
-            } label: {
-                icon(flashIcon, on: camera.flashMode != .off)
-            }
-            .disabled(!camera.flashSupported || camera.captureMode != .photo)
-            Button {
-                camera.setCaptureMode(camera.captureMode == .photo ? .video : .photo)
-            } label: {
-                icon(camera.captureMode == .photo ? "video" : "camera", on: camera.captureMode == .video)
-            }
-            .disabled(camera.isRecording)
-            Button { camera.flipCamera() } label: {
-                icon("arrow.triangle.2.circlepath")
-            }
-            .disabled(camera.isRecording)
+            .padding(.horizontal, 24)
         }
-        .padding(.horizontal, 20)
+    }
+
+    /// Photo / Video, under the shutter.
+    private var modeSwitch: some View {
+        HStack(spacing: 22) {
+            ForEach([CaptureMode.photo, .video], id: \.self) { m in
+                Button {
+                    guard !camera.isRecording, camera.captureMode != m else { return }
+                    UISelectionFeedbackGenerator().selectionChanged()
+                    tray = nil
+                    camera.setCaptureMode(m)
+                } label: {
+                    Text(m == .photo ? L("PHOTO") : L("VIDEO"))
+                        .font(.system(size: 12, weight: .bold))
+                        .kerning(1)
+                        .foregroundStyle(camera.captureMode == m ? Color.yellow : .white.opacity(0.55))
+                }
+                .buttonStyle(.plain)
+            }
+        }
     }
 
     private func icon(_ name: String, on: Bool = false) -> some View {
         Image(systemName: name)
-            .font(.system(size: 21, weight: .light))
+            .font(.system(size: 23, weight: .light))
             .foregroundStyle(on ? Color.yellow : .white)
             .frame(maxWidth: .infinity, minHeight: 40)
     }
@@ -830,148 +913,6 @@ struct LookDrawer: View {
     }
 }
 
-/// Quick settings (replaces the old ••• menu): plain buttons, stable while the preview redraws.
-struct QuickPanel: View {
-    @ObservedObject var camera: CameraModel
-    @Binding var showGrid: Bool
-    @Binding var showLevel: Bool
-    let openSettings: () -> Void
-    var openRoll: () -> Void = {}
-
-    private let cols = [GridItem(.adaptive(minimum: 96), spacing: 8)]
-    @State private var editingText = false
-    @State private var draftText = ""
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            section(L("Viewfinder")) {
-                chip(L("Card"), "rectangle.portrait", !camera.fullLayout) { camera.fullLayout = false }
-                chip(L("Full screen"), "iphone", camera.fullLayout) { camera.fullLayout = true }
-                chip(L("Grid"), "grid", showGrid) { showGrid.toggle() }
-                chip(L("Level"), "level", showLevel) { showLevel.toggle() }
-            }
-            if camera.captureMode == .photo {
-                section(L("Digital zoom")) {
-                    chip(L("Frame"), "viewfinder", camera.zoomStyle == .frame) { camera.zoomStyle = .frame }
-                    chip(L("Zoom in"), "plus.magnifyingglass", camera.zoomStyle == .full) { camera.zoomStyle = .full }
-                }
-                if !camera.fullLayout {
-                    section(L("Ratio")) {
-                        ForEach(AspectRatio.allCases) { r in
-                            chip(r.rawValue, nil, camera.ratio == r) { camera.ratio = r }
-                        }
-                    }
-                }
-                section(L("Photo")) {
-                    if camera.proRAWSupported && camera.position == .back {
-                        chip("ProRAW", "r.square", camera.proRAW) { camera.proRAW.toggle() }
-                    }
-                    if camera.position == .back {
-                        chip("48MP", "square.grid.3x3", camera.highRes) { camera.highRes.toggle() }
-                    }
-                    chip(L("Editable"), "slider.horizontal.3", camera.saveMode == .editable) {
-                        camera.saveMode = camera.saveMode == .editable ? .bake : .editable
-                    }
-                    chip(L("Date stamp"), "calendar", camera.dateStamp) { camera.dateStamp.toggle() }
-                    chip(L("Double exposure"), "circle.circle", camera.doubleExposure) { camera.doubleExposure.toggle() }
-                    chip(L("Night"), "moon.stars", camera.nightMode) { camera.nightMode.toggle() }
-                    chip(L("Film roll"), "film", RollStore.shared.active != nil) { openRoll() }
-                    if camera.position == .back {
-                        chip(L("Dual"), "person.crop.rectangle.stack", camera.dualMode) { camera.dualMode.toggle() }
-                    }
-                    if camera.depthSupported {
-                        chip(L("Portrait"), "person.and.background.dotted", camera.portraitMode) { camera.portraitMode.toggle() }
-                    }
-                    chip(L("Manual"), "dial.medium", camera.manualMode) { camera.manualMode.toggle() }
-                }
-            } else {
-                section(L("Video")) {
-                    chip(L("Cinematic"), "film", camera.cinematic) { camera.cinematic.toggle() }
-                    chip("4K", "4k.tv", camera.video4K) { camera.video4K.toggle() }
-                    ForEach([24, 30, 60], id: \.self) { f in
-                        chip("\(f) fps", nil, !camera.cinematic && camera.videoFPS == f) {
-                            camera.cinematic = false
-                            camera.videoFPS = f
-                        }
-                    }
-                    chip(L("Manual"), "dial.medium", camera.manualMode) { camera.manualMode.toggle() }
-                }
-            }
-            if camera.position == .front {
-                section(L("Front camera")) {
-                    chip(L("Mirror"), "arrow.left.and.right.righttriangle.left.righttriangle.right", camera.mirrorFront) {
-                        camera.mirrorFront.toggle()
-                    }
-                }
-            }
-            section(L("Viewfinder aids")) {
-                chip(L("Histogram"), "chart.bar.fill", camera.showHistogram) { camera.showHistogram.toggle() }
-                chip(L("Zebra"), "line.diagonal", camera.showZebra) { camera.showZebra.toggle() }
-                chip(L("Peaking"), "scope", camera.peaking) { camera.peaking.toggle() }
-            }
-            if camera.captureMode == .photo {
-                section(L("Border")) {
-                    chip(L("None"), "nosign", camera.border == nil) { camera.border = nil }
-                    ForEach(FilmBorder.allCases) { b in
-                        chip(b.label, b.icon, camera.border == b.rawValue) { camera.border = b.rawValue }
-                    }
-                    if camera.border != nil {
-                        chip(L("Text"), "text.below.photo", camera.borderInfo) { camera.borderInfo.toggle() }
-                        chip(camera.borderCustomText.isEmpty ? L("Edit text") : camera.borderCustomText,
-                             "pencil", false) {
-                            draftText = camera.borderCustomText
-                            editingText = true
-                        }
-                    }
-                }
-            }
-            Button(action: openSettings) {
-                Label(L("Settings"), systemImage: "gearshape")
-                    .font(.system(size: 14, weight: .semibold))
-                    .frame(maxWidth: .infinity, minHeight: 40)
-                    .background(RoundedRectangle(cornerRadius: 12).fill(Color.white.opacity(0.08)))
-            }
-        }
-        .padding(14)
-        .foregroundStyle(.white)
-        .background(RoundedRectangle(cornerRadius: 22, style: .continuous).fill(.ultraThinMaterial))
-        .environment(\.colorScheme, .dark)
-        .alert(L("Border text"), isPresented: $editingText) {
-            TextField(L("Empty = look · date"), text: $draftText)
-            Button(L("Cancel"), role: .cancel) {}
-            Button(L("Save")) { camera.borderCustomText = draftText }
-        } message: {
-            Text(L("Printed on the border instead of the look name and date."))
-        }
-    }
-
-    private func section<C: View>(_ title: String, @ViewBuilder _ content: () -> C) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(title.uppercased())
-                .font(.system(size: 10, weight: .bold))
-                .foregroundStyle(.white.opacity(0.5))
-            LazyVGrid(columns: cols, alignment: .leading, spacing: 8) { content() }
-        }
-    }
-
-    private func chip(_ title: String, _ icon: String?, _ on: Bool, _ action: @escaping () -> Void) -> some View {
-        Button {
-            UISelectionFeedbackGenerator().selectionChanged()
-            action()
-        } label: {
-            HStack(spacing: 5) {
-                if let icon { Image(systemName: icon).font(.system(size: 12, weight: .semibold)) }
-                Text(title).font(.system(size: 12, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.8)
-            }
-            .foregroundStyle(on ? Color.black : .white)
-            .frame(maxWidth: .infinity, minHeight: 34)
-            .padding(.horizontal, 6)
-            .background(RoundedRectangle(cornerRadius: 10).fill(on ? Color.yellow : Color.white.opacity(0.1)))
-        }
-        .buttonStyle(.plain)
-    }
-}
-
 /// Small luminance histogram for the viewfinder.
 struct HistogramView: View {
     let bins: [Float]
@@ -1032,7 +973,3 @@ struct HardwareShutter: UIViewRepresentable {
     }
 }
 
-struct PanelHeightKey: PreferenceKey {
-    static var defaultValue: CGFloat = 400
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
-}

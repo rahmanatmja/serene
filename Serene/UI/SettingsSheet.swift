@@ -30,7 +30,9 @@ struct SettingsSheet: View {
                         Text(L("Frame")).tag(ZoomStyle.frame)
                         Text(L("Zoom in")).tag(ZoomStyle.full)
                     }
-                    Toggle(L("Date stamp"), isOn: $camera.dateStamp)
+                    Toggle(L("Histogram"), isOn: $camera.showHistogram)
+                    Toggle(L("Zebra (overexposed areas)"), isOn: $camera.showZebra)
+                    Toggle(L("Focus peaking (manual focus)"), isOn: $camera.peaking)
                 } header: {
                     Text(L("Viewfinder"))
                 } footer: {
@@ -47,6 +49,7 @@ struct SettingsSheet: View {
                         .onChange(of: saveLocation) { _, _ in LocationTagger.shared.start() }
                     Toggle("Apple ProRAW", isOn: $camera.proRAW)
                         .disabled(!camera.proRAWSupported)
+                    Toggle(L("48MP (main camera)"), isOn: $camera.highRes)
                 } header: {
                     Text(L("Camera"))
                 } footer: {
@@ -54,6 +57,7 @@ struct SettingsSheet: View {
                 }
 
                 Section {
+                    Toggle(L("Cinematic (24 fps, 2.39:1 in landscape)"), isOn: $camera.cinematic)
                     Toggle("4K", isOn: $camera.video4K)
                     Picker(L("Frame rate"), selection: $camera.videoFPS) {
                         Text("24 fps").tag(24)

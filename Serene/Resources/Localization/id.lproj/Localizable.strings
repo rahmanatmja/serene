@@ -230,3 +230,26 @@
 "Could not save the look." = "Look tidak bisa disimpan.";
 "Colours (curve, HSL, split tone, contrast…) become a new LUT; grain and other effects stay adjustable." = "Warna (kurva, HSL, split tone, kontras…) jadi LUT baru; grain dan efek lain tetap bisa diatur.";
 "Open Photos app" = "Buka app Foto";
+
+/* v1.7 layout */
+"PHOTO" = "FOTO";
+"VIDEO" = "VIDEO";
+"Burst" = "Burst";
+"Ratio & frame" = "Rasio & bingkai";
+"Modes" = "Mode";
+"Zoom mode" = "Mode zoom";
+"Ratio" = "Rasio";
+"Screen" = "Layar";
+"Print look and date on the border" = "Cetak look dan tanggal di bingkai";
+"Write your own text…" = "Tulis teks sendiri…";
+"Several shots merged into one cleaner photo. Hold still." = "Beberapa jepretan digabung jadi satu foto yang lebih bersih. Tahan diam.";
+"Blurs the background behind people." = "Membuat latar di belakang orang jadi blur.";
+"Back camera, then your face in the corner." = "Kamera belakang, lalu wajahmu di pojok.";
+"%d of %d shots taken" = "%d dari %d jepretan terpakai";
+"Photos stay hidden until the roll is developed." = "Foto disembunyikan sampai roll dicuci.";
+"Set ISO, shutter, white balance and focus yourself." = "Atur ISO, shutter, white balance, dan fokus sendiri.";
+"Zebra (overexposed areas)" = "Zebra (area kelewat terang)";
+"Focus peaking (manual focus)" = "Focus peaking (fokus manual)";
+"48MP (main camera)" = "48MP (kamera utama)";
+"Cinematic (24 fps, 2.39:1 in landscape)" = "Sinematik (24 fps, 2.39:1 saat miring)";
+"All photos" = "Semua foto";
