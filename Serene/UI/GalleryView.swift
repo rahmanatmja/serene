@@ -141,21 +141,20 @@ struct GalleryView: View {
                 } else {
                     ScrollViewReader { proxy in
                     ScrollView {
-                        LazyVGrid(columns: columns, spacing: 2, pinnedViews: [.sectionHeaders]) {
+                        // One plain block per day (no sticky headers): the height is exact, so scrolling
+                        // reaches the end and the newest photos are never cut off.
+                        VStack(alignment: .leading, spacing: 0) {
                             ForEach(model.days) { day in
-                            Section {
-                            ForEach(day.items) { item in
-                                cell(item)
-                                    .id(item.id)
-                            }
-                            } header: {
                                 dayHeader(day.title)
+                                LazyVGrid(columns: columns, spacing: 2) {
+                                    ForEach(day.items) { item in
+                                        cell(item).id(item.id)
+                                    }
+                                }
                             }
-                            }
+                            Color.clear.frame(height: 8).id("bottom")
                         }
-                        Color.clear.frame(height: 1).id("bottom")
                     }
-                    .defaultScrollAnchor(.bottom)
                     .onChange(of: model.items.count) { _, _ in scrollToNewest(proxy) }
                     .onAppear { scrollToNewest(proxy) }
                     .onChange(of: model.filter) { _, _ in proxy.scrollTo("bottom", anchor: .bottom) }
@@ -251,7 +250,7 @@ struct GalleryView: View {
 extension GalleryView {
     /// Newest photos are at the bottom: jump there once the grid has laid out.
     func scrollToNewest(_ proxy: ScrollViewProxy) {
-        for delay in [0.05, 0.3] {
+        for delay in [0.05, 0.25, 0.6] {
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
                 proxy.scrollTo("bottom", anchor: .bottom)
             }
@@ -260,11 +259,10 @@ extension GalleryView {
 
     func dayHeader(_ title: String) -> some View {
         Text(title)
-            .font(.system(size: 13, weight: .semibold))
+            .font(.system(size: 15, weight: .semibold))
             .foregroundStyle(.white)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 12).padding(.vertical, 8)
-            .background(.black.opacity(0.85))
+            .padding(.horizontal, 12).padding(.top, 18).padding(.bottom, 8)
     }
 
     /// One square in the grid.
