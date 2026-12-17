@@ -201,12 +201,12 @@ final class PhotoCaptureProcessor: NSObject, AVCapturePhotoCaptureDelegate {
                 try? FileManager.default.removeItem(at: movie)
                 guard let url else {
                     // Movie failed: keep at least the photo.
-                    PhotoLibrary.shared.saveBaked(jpeg, uti: "public.jpeg", completion: finish)
+                    PhotoLibrary.shared.saveBaked(jpeg, uti: "public.jpeg", lookID: self.recipe.lookID, completion: finish)
                     return
                 }
-                PhotoLibrary.shared.saveLive(photo: jpeg, photoUTI: "public.jpeg", movie: url) { result in
+                PhotoLibrary.shared.saveLive(photo: jpeg, photoUTI: "public.jpeg", movie: url, lookID: self.recipe.lookID) { result in
                     if case .failure = result {
-                        PhotoLibrary.shared.saveBaked(jpeg, uti: "public.jpeg", completion: finish)
+                        PhotoLibrary.shared.saveBaked(jpeg, uti: "public.jpeg", lookID: self.recipe.lookID, completion: finish)
                     } else {
                         finish(result)
                     }
@@ -220,7 +220,7 @@ final class PhotoCaptureProcessor: NSObject, AVCapturePhotoCaptureDelegate {
             guard let heic = context.heifRepresentation(of: final, format: .RGBA8, colorSpace: colorSpace, options: quality) else {
                 completion(.failure(CaptureError.renderFailed)); return
             }
-            PhotoLibrary.shared.saveBaked(heic, uti: "public.heic", completion: finish)
+            PhotoLibrary.shared.saveBaked(heic, uti: "public.heic", lookID: self.recipe.lookID, completion: finish)
         case .editable:
             guard let jpeg = context.jpegRepresentation(of: final, colorSpace: colorSpace, options: quality) else {
                 completion(.failure(CaptureError.renderFailed)); return

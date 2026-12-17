@@ -95,7 +95,7 @@ final class RollStore: ObservableObject {
             let loc = s.lat.flatMap { lat in s.lon.map { CLLocation(latitude: lat, longitude: $0) } }
             return (folder.appendingPathComponent(s.file), s.date, loc)
         }
-        PhotoLibrary.shared.saveRoll(urls) { ok in
+        PhotoLibrary.shared.saveRoll(urls, lookID: roll.lookID) { ok in
             DispatchQueue.main.async {
                 if ok, let i = self.rolls.firstIndex(where: { $0.id == roll.id }) {
                     self.rolls[i].developed = true

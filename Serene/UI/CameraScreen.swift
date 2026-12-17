@@ -34,6 +34,8 @@ struct CameraScreen: View {
     @ObservedObject private var rolls = RollStore.shared
     @State private var manualControl: ManualControl? = nil
     @State private var pressStart: Date?
+    @State private var thumbPop = false
+    @AppStorage("tipsSeen") private var tipsSeen = false
     @State private var burstWork: DispatchWorkItem?
     @State private var pickerItem: PhotosPickerItem?
     @State private var importing: ImportedPhoto?
@@ -42,7 +44,8 @@ struct CameraScreen: View {
     /// Card shape: Frame style keeps the whole sensor (3:4) and shows the crop as a frame.
     private var cardAspect: CGFloat {
         if camera.captureMode == .video { return 9.0 / 16.0 }
-        return camera.zoomStyle == .frame ? 3.0 / 4.0 : CGFloat(camera.ratio.value)
+        // The card is always the photo's shape; Frame zoom draws its frame inside it.
+        return CGFloat(camera.ratio.value)
 
     }
 
@@ -53,7 +56,7 @@ struct CameraScreen: View {
 
             if camera.fullLayout {
                 // Edge-to-edge preview; controls float on top. The photo = what fills the screen.
-                viewfinder(topInset: root.safeAreaInsets.top + 4, bottomInset: 210)
+                viewfinder(topInset: root.safeAreaInsets.top + 4, bottomInset: 300)
                     .ignoresSafeArea()
                 VStack(spacing: 14) {
                     Spacer()
@@ -103,6 +106,11 @@ struct CameraScreen: View {
                 .padding(.top, camera.fullLayout ? root.safeAreaInsets.top + 50 : root.size.height * 0.12)
                 .padding(.horizontal, 22)
                 .transition(.scale(scale: 0.85, anchor: .topTrailing).combined(with: .opacity))
+            }
+
+            if !tipsSeen && camera.permission == .authorized {
+                FirstRunTips { withAnimation(.easeOut(duration: 0.2)) { tipsSeen = true } }
+                    .transition(.opacity)
             }
 
             HardwareShutter { if !showGallery && importing == nil { shoot() } }
@@ -311,13 +319,11 @@ struct CameraScreen: View {
 
     /// The crop frame (ratio / full-screen shape + digital zoom), in Frame zoom style.
     private func frameRect(in size: CGSize) -> CGRect? {
-        guard camera.captureMode == .photo, camera.zoomStyle == .frame, camera.border == nil else { return nil }
-        if camera.cropFactor < 1.01 && (camera.fullLayout || camera.ratio == .r3x4) { return nil }
-        let r = camera.fullLayout ? size.width / max(size.height, 1) : CGFloat(camera.ratio.value)
-        var w = size.width, h = size.width / r
-        if h > size.height { h = size.height; w = h * r }
-        w /= camera.cropFactor
-        h /= camera.cropFactor
+        guard camera.captureMode == .photo, camera.zoomStyle == .frame, camera.border == nil,
+              camera.cropFactor >= 1.01 else { return nil }
+        // Only digital zoom (35, 50, pinch) shows a frame; real lenses (13, 24, 77) fill the card.
+        let w = size.width / camera.cropFactor
+        let h = size.height / camera.cropFactor
         return CGRect(x: (size.width - w) / 2, y: (size.height - h) / 2, width: w, height: h)
     }
 
@@ -798,6 +804,14 @@ struct CameraScreen: View {
             }
             .frame(width: 60, height: 60)
             .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .scaleEffect(thumbPop ? 1.15 : 1)
+            .onChange(of: camera.lastThumbnail) { _, _ in
+                // The new photo "lands" in the corner.
+                withAnimation(.spring(response: 0.25, dampingFraction: 0.45)) { thumbPop = true }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
+                    withAnimation(.spring(response: 0.35, dampingFraction: 0.7)) { thumbPop = false }
+                }
+            }
             .onTapGesture {
                 guard !camera.isRecording else { return }
                 camera.stop()
@@ -821,6 +835,8 @@ struct CameraScreen: View {
                 }
             }
             .frame(width: 84, height: 84)
+            .scaleEffect(pressStart != nil ? 0.9 : 1)
+            .animation(.easeOut(duration: 0.12), value: pressStart != nil)
             .contentShape(Circle())
             .gesture(
                 DragGesture(minimumDistance: 0)
@@ -832,14 +848,14 @@ struct CameraScreen: View {
 
             Button { showLooks = true } label: {
                 VStack(spacing: 5) {
-                    LookSwatch(look: camera.look)
-                        .frame(width: 60, height: 60)
-                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    LookIcon(look: camera.look, size: 60)
+                    // Long names shrink a little instead of being cut off.
                     Text(camera.look.name)
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(.white.opacity(0.8))
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.85))
                         .lineLimit(1)
-                        .frame(maxWidth: 70)
+                        .minimumScaleFactor(0.6)
+                        .frame(width: 84)
                 }
             }
         }
@@ -973,3 +989,42 @@ struct HardwareShutter: UIViewRepresentable {
     }
 }
 
+
+/// Shown once: the three things that aren't obvious.
+struct FirstRunTips: View {
+    var done: () -> Void
+    private let tips: [(String, String)] = [
+        ("hand.draw", "Swipe left or right on the viewfinder to change the look"),
+        ("camera.aperture", "Tap the number (24) to switch lens: 13, 24, 35, 50, 77"),
+        ("ellipsis.circle", "Tap ••• for ratio, borders, date stamp and modes"),
+        ("hand.tap", "Tap to focus, hold to lock, drag up or down for brightness"),
+    ]
+
+    var body: some View {
+        ZStack {
+            Color.black.opacity(0.55).ignoresSafeArea()
+            VStack(alignment: .leading, spacing: 16) {
+                Text(L("Quick tips")).font(.system(size: 20, weight: .semibold))
+                ForEach(tips, id: \.1) { t in
+                    HStack(alignment: .top, spacing: 14) {
+                        Image(systemName: t.0).font(.system(size: 20)).frame(width: 28)
+                        Text(L(t.1)).font(.system(size: 15)).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                Button(action: done) {
+                    Text(L("Got it"))
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(.black)
+                        .frame(maxWidth: .infinity, minHeight: 48)
+                        .background(Capsule().fill(Color.white))
+                }
+                .padding(.top, 6)
+            }
+            .foregroundStyle(.white)
+            .padding(24)
+            .background(RoundedRectangle(cornerRadius: 28, style: .continuous).fill(.ultraThinMaterial))
+            .environment(\.colorScheme, .dark)
+            .padding(.horizontal, 28)
+        }
+    }
+}

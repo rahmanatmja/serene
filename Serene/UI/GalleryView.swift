@@ -14,9 +14,11 @@ struct ImportedPhoto: Identifiable {
     let uti: String
 }
 
-enum GalleryFilter: String, CaseIterable, Identifiable {
-    case all = "All", favorites = "Favorites", videos = "Videos"
-    var id: String { rawValue }
+enum GalleryFilter: Hashable {
+    case all, favorites, videos
+    /// Editable photos: the original is kept, so the look can be changed any time.
+    case negatives
+    case look(String)
 }
 
 final class GalleryModel: NSObject, ObservableObject, PHPhotoLibraryChangeObserver {
@@ -26,12 +28,50 @@ final class GalleryModel: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
     @Published var loaded = false
     @Published private(set) var favorites: Set<String> = []
 
-    var items: [AssetItem] {
-        switch filter {
+    var items: [AssetItem] { items(for: filter) }
+
+    func items(for f: GalleryFilter) -> [AssetItem] {
+        switch f {
         case .all: return all
         case .favorites: return all.filter { favorites.contains($0.id) }
         case .videos: return all.filter { $0.asset.mediaType == .video }
+        case .negatives: return all.filter { $0.asset.mediaType == .image && $0.asset.hasAdjustments }
+        case .look(let id): return all.filter { looks[$0.id] == id }
         }
+    }
+
+    /// Look per photo (from the index; Editable photos fill in from their recipe in the background).
+    @Published private(set) var looks: [String: String] = [:]
+
+    /// Looks used in the gallery, most photos first.
+    var lookCounts: [(id: String, count: Int)] {
+        var c: [String: Int] = [:]
+        for item in all { if let l = looks[item.id] { c[l, default: 0] += 1 } }
+        return c.map { ($0.key, $0.value) }.sorted { $0.1 > $1.1 }
+    }
+
+    private var backfilling = false
+
+    /// Editable photos saved before the index existed: read their recipe once.
+    private func backfillLooks() {
+        guard !backfilling else { return }
+        let missing = all.filter { $0.asset.mediaType == .image && $0.asset.hasAdjustments && looks[$0.id] == nil }
+        guard !missing.isEmpty else { return }
+        backfilling = true
+        func next(_ i: Int) {
+            guard i < missing.count else {
+                DispatchQueue.main.async { self.backfilling = false }
+                return
+            }
+            PhotoLibrary.shared.loadRecipe(missing[i].asset) { recipe in
+                if let r = recipe {
+                    LookIndex.shared.set(r.lookID, for: missing[i].id)
+                    DispatchQueue.main.async { self.looks[missing[i].id] = r.lookID }
+                }
+                next(i + 1)
+            }
+        }
+        next(0)
     }
 
     private var observing = false
@@ -53,6 +93,8 @@ final class GalleryModel: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
             DispatchQueue.main.async {
                 self.denied = !ok
                 self.all = assets.map(AssetItem.init)
+                self.looks = LookIndex.shared.all
+                self.backfillLooks()
                 self.favorites = Set(assets.filter(\.isFavorite).map(\.localIdentifier))
                 self.loaded = true
             }
@@ -244,12 +286,25 @@ extension GalleryView {
             }
             Spacer()
             Menu {
-                Picker("", selection: $model.filter) {
-                    ForEach(GalleryFilter.allCases) { f in Text(filterName(f)).tag(f) }
+                filterButton(.all, L("All photos"), "square.grid.2x2")
+                filterButton(.favorites, L("Favorites"), "heart")
+                filterButton(.videos, L("Videos"), "video")
+                filterButton(.negatives, L("Negatives"), "film")
+                if !model.lookCounts.isEmpty {
+                    Section(L("Looks")) {
+                        ForEach(model.lookCounts, id: \.id) { entry in
+                            let look = FilmLook.find(entry.id)
+                            Button {
+                                model.filter = .look(entry.id)
+                            } label: {
+                                Label("\(look.name)  ·  \(entry.count)", systemImage: LookIcon.symbol(for: look))
+                            }
+                        }
+                    }
                 }
             } label: {
                 HStack(spacing: 8) {
-                    Text(filterName(model.filter)).font(.system(size: 17, weight: .semibold))
+                    Text(filterName(model.filter)).font(.system(size: 17, weight: .semibold)).lineLimit(1)
                     Image(systemName: "chevron.down").font(.system(size: 13, weight: .bold))
                 }
                 .padding(.horizontal, 20)
@@ -277,7 +332,20 @@ extension GalleryView {
     }
 
     func filterName(_ f: GalleryFilter) -> String {
-        f == .all ? L("All photos") : L(f.rawValue)
+        switch f {
+        case .all: return L("All photos")
+        case .favorites: return L("Favorites")
+        case .videos: return L("Videos")
+        case .negatives: return L("Negatives")
+        case .look(let id): return FilmLook.find(id).name
+        }
+    }
+
+    @ViewBuilder
+    func filterButton(_ f: GalleryFilter, _ title: String, _ icon: String) -> some View {
+        Button { model.filter = f } label: {
+            Label("\(title)  ·  \(model.items(for: f).count)", systemImage: model.filter == f ? "checkmark" : icon)
+        }
     }
 
     /// Newest photos are at the bottom: jump there once the grid has laid out.
@@ -432,45 +500,115 @@ private func duration(_ t: TimeInterval) -> String {
 }
 
 /// Plays a video asset from the library.
+/// Video page: shows a still with a big play button first; tap to play / pause.
+/// Uses its own controls (no system player chrome), so nothing overlaps Serene's bars.
 struct AssetVideo: View {
     let asset: PHAsset
     var active: Bool = true
     @State private var player: AVPlayer?
-    @State private var loopToken: NSObjectProtocol?
+    @State private var playing = false
+    @State private var progress: Double = 0
+    @State private var duration: Double = 0
+    @State private var timeToken: Any?
+    @State private var endToken: NSObjectProtocol?
 
     var body: some View {
         ZStack {
+            AssetImage(asset: asset, size: CGSize(width: 1600, height: 1600))
+                .opacity(playing || progress > 0 ? 0 : 1)
             if let player {
-                VideoPlayer(player: player)
-            } else {
-                ProgressView()
+                PlayerLayerView(player: player)
+                    .opacity(playing || progress > 0 ? 1 : 0)
             }
-        }
-        .onAppear {
-            let o = PHVideoRequestOptions()
-            o.isNetworkAccessAllowed = true
-            o.version = .current
-            PHImageManager.default().requestPlayerItem(forVideo: asset, options: o) { item, _ in
-                guard let item else { return }
-                DispatchQueue.main.async {
-                    let p = AVPlayer(playerItem: item)
-                    player = p
-                    // Autoplay + loop.
-                    loopToken = NotificationCenter.default.addObserver(
-                        forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main) { _ in
-                        p.seek(to: .zero)
-                        p.play()
+            Color.clear.contentShape(Rectangle())
+                .onTapGesture { toggle() }
+            if !playing {
+                Image(systemName: "play.fill")
+                    .font(.system(size: 34))
+                    .foregroundStyle(.white)
+                    .frame(width: 84, height: 84)
+                    .background(Circle().fill(.ultraThinMaterial))
+                    .environment(\.colorScheme, .dark)
+                    .allowsHitTesting(false)
+            }
+            if duration > 0 && (playing || progress > 0) {
+                VStack {
+                    Spacer()
+                    HStack(spacing: 10) {
+                        Text(time(progress * duration))
+                        Slider(value: Binding(get: { progress }, set: { v in
+                            progress = v
+                            player?.seek(to: CMTime(seconds: v * duration, preferredTimescale: 600),
+                                         toleranceBefore: .zero, toleranceAfter: .zero)
+                        }), in: 0...1)
+                        .tint(.white)
+                        Text(time(duration))
                     }
-                    if active { p.play() }
+                    .font(.system(size: 12, weight: .medium).monospacedDigit())
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 20)
+                    .padding(.bottom, 110)
                 }
             }
         }
-        .onChange(of: active) { _, on in if on { player?.play() } else { player?.pause() } }
+        .onAppear(perform: prepare)
+        .onChange(of: active) { _, on in if !on { pause() } }
         .onDisappear {
-            player?.pause()
-            if let loopToken { NotificationCenter.default.removeObserver(loopToken) }
+            pause()
+            if let timeToken { player?.removeTimeObserver(timeToken) }
+            if let endToken { NotificationCenter.default.removeObserver(endToken) }
         }
     }
+
+    private func prepare() {
+        guard player == nil else { return }
+        let o = PHVideoRequestOptions()
+        o.isNetworkAccessAllowed = true
+        o.version = .current
+        PHImageManager.default().requestPlayerItem(forVideo: asset, options: o) { item, _ in
+            guard let item else { return }
+            DispatchQueue.main.async {
+                let p = AVPlayer(playerItem: item)
+                player = p
+                duration = asset.duration
+                timeToken = p.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 20), queue: .main) { t in
+                    if duration > 0 { progress = min(max(t.seconds / duration, 0), 1) }
+                }
+                endToken = NotificationCenter.default.addObserver(
+                    forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main) { _ in
+                    playing = false
+                    progress = 0
+                    p.seek(to: .zero)
+                }
+            }
+        }
+    }
+
+    private func toggle() { playing ? pause() : play() }
+    private func play() { player?.play(); playing = player != nil }
+    private func pause() { player?.pause(); playing = false }
+
+    private func time(_ s: Double) -> String {
+        let t = Int(s.rounded())
+        return String(format: "%d:%02d", t / 60, t % 60)
+    }
+}
+
+/// Bare AVPlayerLayer (no controls).
+struct PlayerLayerView: UIViewRepresentable {
+    let player: AVPlayer
+    final class V: UIView {
+        override class var layerClass: AnyClass { AVPlayerLayer.self }
+        var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
+    }
+    func makeUIView(context: Context) -> V {
+        let v = V()
+        v.playerLayer.player = player
+        v.playerLayer.videoGravity = .resizeAspect
+        v.backgroundColor = .clear
+        return v
+    }
+    func updateUIView(_ v: V, context: Context) { v.playerLayer.player = player }
 }
 
 /// Loads a PHAsset image into SwiftUI.
@@ -572,6 +710,14 @@ struct PhotoViewer: View {
                             .font(.footnote).foregroundStyle(.white.opacity(0.7))
                     }
                     Spacer()
+                    if let name = currentLookName {
+                        Text("#\(name)")
+                            .font(.system(size: 14, weight: .bold))
+                            .lineLimit(1)
+                            .padding(.horizontal, 14).frame(height: 34)
+                            .overlay(Capsule().stroke(.white.opacity(0.35), lineWidth: 1))
+                            .background(Capsule().fill(.black.opacity(0.35)))
+                    }
                     if current?.asset.mediaType == .image {
                         Menu {
                             Button {
@@ -592,27 +738,30 @@ struct PhotoViewer: View {
                     }
                 }
                 Spacer()
-                HStack {
-                    Button(action: share) { Image(systemName: "square.and.arrow.up") }
+                // Bottom bar like Dazz: share · [edit, favourite] · delete
+                HStack(spacing: 14) {
+                    circleButton("square.and.arrow.up", action: share)
                     Spacer()
-                    if let item = current {
-                        Button { gallery.toggleFavorite(item) } label: {
-                            Image(systemName: gallery.isFavorite(item) ? "heart.fill" : "heart")
+                    HStack(spacing: 34) {
+                        if current?.asset.mediaType == .image {
+                            Button { editing = current } label: { Image(systemName: "slider.horizontal.3") }
                         }
-                        Spacer()
-                    }
-                    if current?.asset.mediaType == .image {
-                        Button { editing = current } label: {
-                            Label(L("Edit"), systemImage: "slider.horizontal.3").labelStyle(.titleAndIcon)
+                        if let item = current {
+                            Button { gallery.toggleFavorite(item) } label: {
+                                Image(systemName: gallery.isFavorite(item) ? "heart.fill" : "heart")
+                                    .foregroundStyle(gallery.isFavorite(item) ? Color.pink : .white)
+                            }
                         }
                     }
+                    .font(.system(size: 22))
+                    .padding(.horizontal, 30)
+                    .frame(height: 60)
+                    .background(Capsule().fill(Color.white.opacity(0.12)))
                     Spacer()
-                    Button(role: .destructive, action: deleteCurrent) { Image(systemName: "trash") }
+                    circleButton("trash", action: deleteCurrent)
                 }
-                .font(.system(size: 20))
-                .padding(.horizontal, 32)
-                .padding(.vertical, 14)
-                .background(.ultraThinMaterial)
+                .padding(.horizontal, 22)
+                .padding(.bottom, 8)
             }
             .foregroundStyle(.white)
 
@@ -637,6 +786,23 @@ struct PhotoViewer: View {
         .sheet(isPresented: Binding(get: { shareURL != nil }, set: { if !$0 { shareURL = nil } })) {
             if let shareURL { ShareSheet(items: [shareURL]) }
         }
+    }
+
+    private func circleButton(_ icon: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.system(size: 21))
+                .frame(width: 60, height: 60)
+                .background(Circle().fill(Color.white.opacity(0.12)))
+        }
+    }
+
+    /// Look used for the current photo: from its recipe, else from the look index.
+    private var currentLookName: String? {
+        guard let item = current else { return nil }
+        if let r = currentRecipe { return FilmLook.find(r.lookID).name }
+        if let id = gallery.looks[item.id] ?? LookIndex.shared.look(for: item.id) { return FilmLook.find(id).name }
+        return nil
     }
 
     private func loadRecipe() {

@@ -99,15 +99,16 @@ final class PhotoLibrary {
     }
 
     /// Bake mode: only the filtered photo is stored.
-    func saveBaked(_ data: Data, uti: String, completion: @escaping (Result<Void, Error>) -> Void) {
+    func saveBaked(_ data: Data, uti: String, lookID: String? = nil, completion: @escaping (Result<Void, Error>) -> Void) {
         authorize { ok in
             guard ok else { completion(.failure(LibraryError.notAllowed)); return }
             do {
-                _ = try self.create { req in
+                let id = try self.create { req in
                     let o = PHAssetResourceCreationOptions()
                     o.uniformTypeIdentifier = uti
                     req.addResource(with: .photo, data: data, options: o)
                 }
+                LookIndex.shared.set(lookID, for: id)
                 completion(.success(()))
             } catch {
                 completion(.failure(error))
@@ -128,13 +129,14 @@ final class PhotoLibrary {
             }
             do {
                 let plist = try self.adjustmentPlist(recipeData)
-                _ = try self.create { req in
+                let id = try self.create { req in
                     req.addResource(with: .photo, data: original, options: originalOptions)
                     let r = PHAssetResourceCreationOptions()
                     r.uniformTypeIdentifier = "public.jpeg"
                     req.addResource(with: .fullSizePhoto, data: rendered, options: r)
                     req.addResource(with: .adjustmentData, data: plist, options: nil)
                 }
+                LookIndex.shared.set(recipe.lookID, for: id)
                 completion(.success(()))
             } catch {
                 // Two-step fallback.
@@ -153,15 +155,16 @@ final class PhotoLibrary {
     }
 
     /// Video: always "baked" (the look is rendered into the frames).
-    func saveVideo(_ url: URL, completion: @escaping (Result<Void, Error>) -> Void) {
+    func saveVideo(_ url: URL, lookID: String? = nil, completion: @escaping (Result<Void, Error>) -> Void) {
         authorize { ok in
             guard ok else { completion(.failure(LibraryError.notAllowed)); return }
             do {
-                _ = try self.create { req in
+                let id = try self.create { req in
                     let o = PHAssetResourceCreationOptions()
                     o.shouldMoveFile = true
                     req.addResource(with: .video, fileURL: url, options: o)
                 }
+                LookIndex.shared.set(lookID, for: id)
                 completion(.success(()))
             } catch {
                 completion(.failure(error))
@@ -219,6 +222,7 @@ final class PhotoLibrary {
         PHPhotoLibrary.shared().performChanges({
             PHAssetChangeRequest(for: asset).contentEditingOutput = output
         }) { ok, error in
+            if ok { LookIndex.shared.set(recipe.lookID, for: asset.localIdentifier) }
             if ok { completion(.success(())) } else { completion(.failure(error ?? LibraryError.failed)) }
         }
     }
@@ -276,10 +280,11 @@ final class PhotoLibrary {
     }
 
     /// Developed roll: each file becomes a photo in the Serene album, dated when it was shot.
-    func saveRoll(_ files: [(URL, Date, CLLocation?)], completion: @escaping (Bool) -> Void) {
+    func saveRoll(_ files: [(URL, Date, CLLocation?)], lookID: String? = nil, completion: @escaping (Bool) -> Void) {
         authorize { ok in
             guard ok else { completion(false); return }
             let album = self.album()
+            var ids: [String] = []
             PHPhotoLibrary.shared().performChanges({
                 var placeholders: [PHObjectPlaceholder] = []
                 for (url, date, loc) in files {
@@ -287,12 +292,15 @@ final class PhotoLibrary {
                     req.creationDate = date
                     req.location = loc
                     req.addResource(with: .photo, fileURL: url, options: nil)
-                    if let p = req.placeholderForCreatedAsset { placeholders.append(p) }
+                    if let p = req.placeholderForCreatedAsset { placeholders.append(p); ids.append(p.localIdentifier) }
                 }
                 if let album, let change = PHAssetCollectionChangeRequest(for: album) {
                     change.addAssets(placeholders as NSArray)
                 }
-            }, completionHandler: { ok, _ in completion(ok) })
+            }, completionHandler: { ok, _ in
+                if ok { for id in ids { LookIndex.shared.set(lookID, for: id) } }
+                completion(ok)
+            })
         }
     }
 
@@ -303,12 +311,12 @@ final class PhotoLibrary {
     }
 
     /// Live Photo: still + paired movie (both carry the same content identifier).
-    func saveLive(photo: Data, photoUTI: String, movie: URL,
+    func saveLive(photo: Data, photoUTI: String, movie: URL, lookID: String? = nil,
                   completion: @escaping (Result<Void, Error>) -> Void) {
         authorize { ok in
             guard ok else { completion(.failure(LibraryError.notAllowed)); return }
             do {
-                _ = try self.create { req in
+                let id = try self.create { req in
                     let p = PHAssetResourceCreationOptions()
                     p.uniformTypeIdentifier = photoUTI
                     req.addResource(with: .photo, data: photo, options: p)
@@ -316,6 +324,7 @@ final class PhotoLibrary {
                     m.shouldMoveFile = true
                     req.addResource(with: .pairedVideo, fileURL: movie, options: m)
                 }
+                LookIndex.shared.set(lookID, for: id)
                 completion(.success(()))
             } catch {
                 completion(.failure(error))

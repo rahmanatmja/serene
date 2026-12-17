@@ -966,6 +966,7 @@ final class CameraModel: NSObject, ObservableObject {
         isRecording = false
         recordTimer?.invalidate()
         recordTimer = nil
+        let videoLookID = look.id
         videoQueue.async {
             self.wantsRecording = false
             guard let rec = self.recorder else { return }
@@ -975,7 +976,7 @@ final class CameraModel: NSObject, ObservableObject {
                     DispatchQueue.main.async { self.toast = L("Recording could not be saved") }
                     return
                 }
-                PhotoLibrary.shared.saveVideo(url) { result in
+                PhotoLibrary.shared.saveVideo(url, lookID: videoLookID) { result in
                     DispatchQueue.main.async {
                         switch result {
                         case .success:

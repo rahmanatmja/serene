@@ -253,3 +253,14 @@
 "48MP (main camera)" = "48MP (kamera utama)";
 "Cinematic (24 fps, 2.39:1 in landscape)" = "Sinematik (24 fps, 2.39:1 saat miring)";
 "All photos" = "Semua foto";
+
+/* v1.8 */
+"Negatives" = "Negatif";
+"Looks" = "Look";
+"Quick tips" = "Tips singkat";
+"Swipe left or right on the viewfinder to change the look" = "Geser kiri atau kanan di jendela bidik untuk ganti look";
+"Tap the number (24) to switch lens: 13, 24, 35, 50, 77" = "Ketuk angkanya (24) untuk ganti lensa: 13, 24, 35, 50, 77";
+"Tap ••• for ratio, borders, date stamp and modes" = "Ketuk ••• untuk rasio, bingkai, cap tanggal, dan mode";
+"Tap to focus, hold to lock, drag up or down for brightness" = "Ketuk untuk fokus, tahan untuk mengunci, geser atas-bawah untuk terang";
+"Got it" = "Oke";
+"Import photo" = "Impor foto";
