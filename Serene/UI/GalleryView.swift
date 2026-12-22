@@ -485,10 +485,15 @@ struct AssetVideo: View {
                     .font(.system(size: 12, weight: .medium).monospacedDigit())
                     .foregroundStyle(.white)
                     .padding(.horizontal, 20)
-                    .padding(.bottom, 110)
+                    .padding(.bottom, 10)
+                    .padding(.top, 36)
+                    .background(LinearGradient(colors: [.clear, .black.opacity(0.6)], startPoint: .top, endPoint: .bottom))
                 }
             }
         }
+        .aspectRatio(CGFloat(max(asset.pixelWidth, 1)) / CGFloat(max(asset.pixelHeight, 1)), contentMode: .fit)
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onAppear(perform: prepare)
         .onChange(of: active) { _, on in if !on { pause() } }
         .onDisappear {
@@ -617,6 +622,8 @@ struct PhotoViewer: View {
                             ZoomableAsset(asset: item.asset, version: versions[item.id] ?? 0)
                         }
                     }
+                    // Between the two bars, so nothing runs underneath them.
+                    .padding(.top, 54).padding(.bottom, 80)
                     .tag(item.id)
                 }
             }
@@ -629,52 +636,24 @@ struct PhotoViewer: View {
             }
 
             VStack {
-                HStack {
-                    Button { dismiss() } label: {
-                        Image(systemName: "chevron.down").font(.system(size: 18, weight: .semibold))
-                            .frame(width: 44, height: 44)
-                    }
-                    if let item = current, item.asset.mediaSubtypes.contains(.photoLive) {
-                        Button { playingLive = item.id } label: {
-                            Label("LIVE", systemImage: "livephoto.play")
-                                .font(.system(size: 12, weight: .bold))
-                                .padding(.horizontal, 8).padding(.vertical, 5)
-                                .background(Capsule().fill(.black.opacity(0.45)))
-                        }
-                    }
-                    Spacer()
-                    if let date = current?.asset.creationDate {
-                        Text(date, format: .dateTime.day().month().hour().minute())
-                            .font(.footnote).foregroundStyle(.white.opacity(0.7))
-                    }
-                    Spacer()
-                    if let name = currentLookName {
-                        Text("#\(name)")
-                            .font(.system(size: 14, weight: .bold))
-                            .lineLimit(1)
-                            .padding(.horizontal, 14).frame(height: 34)
-                            .overlay(Capsule().stroke(.white.opacity(0.35), lineWidth: 1))
-                            .background(Capsule().fill(.black.opacity(0.35)))
-                    }
-                    if current?.asset.mediaType == .image {
-                        Menu {
-                            Button {
-                                RecipeClipboard.recipe = currentRecipe
-                                toast = L("Recipe copied")
-                            } label: { Label(L("Copy recipe"), systemImage: "doc.on.doc") }
-                            .disabled(currentRecipe == nil)
-                            Button(action: pasteRecipe) {
-                                Label(L("Paste recipe"), systemImage: "doc.on.clipboard")
-                            }
-                            .disabled(RecipeClipboard.recipe == nil)
-                        } label: {
-                            Image(systemName: "ellipsis.circle").font(.system(size: 18))
+                ZStack {
+                    viewerTitle
+                    HStack {
+                        Button { dismiss() } label: {
+                            Image(systemName: "chevron.down").font(.system(size: 18, weight: .semibold))
                                 .frame(width: 44, height: 44)
                         }
-                    } else {
-                        Color.clear.frame(width: 44, height: 44)
+                        if let item = current, item.asset.mediaSubtypes.contains(.photoLive) {
+                            Button { playingLive = item.id } label: {
+                                Image(systemName: "livephoto.play").font(.system(size: 18))
+                                    .frame(width: 44, height: 44)
+                            }
+                        }
+                        Spacer()
+                        if current?.asset.mediaType == .image { recipeMenu }
                     }
                 }
+                .padding(.horizontal, 6)
                 Spacer()
                 // Bottom bar like Dazz: share · [edit, favourite] · delete
                 HStack(spacing: 14) {
@@ -723,6 +702,37 @@ struct PhotoViewer: View {
         }
         .sheet(isPresented: Binding(get: { shareURL != nil }, set: { if !$0 { shareURL = nil } })) {
             if let shareURL { ShareSheet(items: [shareURL]) }
+        }
+    }
+
+    /// Look and date, in the middle of the top bar.
+    private var viewerTitle: some View {
+        VStack(spacing: 1) {
+            if let name = currentLookName {
+                Text("#\(name)").font(.system(size: 15, weight: .bold)).lineLimit(1).minimumScaleFactor(0.7)
+            }
+            if let date = current?.asset.creationDate {
+                Text(date, format: .dateTime.day().month().hour().minute())
+                    .font(.system(size: 12)).foregroundStyle(.white.opacity(0.65))
+            }
+        }
+        .frame(maxWidth: 200, minHeight: 44)
+    }
+
+    private var recipeMenu: some View {
+        Menu {
+            Button {
+                RecipeClipboard.recipe = currentRecipe
+                toast = L("Recipe copied")
+            } label: { Label(L("Copy recipe"), systemImage: "doc.on.doc") }
+            .disabled(currentRecipe == nil)
+            Button(action: pasteRecipe) {
+                Label(L("Paste recipe"), systemImage: "doc.on.clipboard")
+            }
+            .disabled(RecipeClipboard.recipe == nil)
+        } label: {
+            Image(systemName: "ellipsis.circle").font(.system(size: 18))
+                .frame(width: 44, height: 44)
         }
     }
 
@@ -849,7 +859,7 @@ struct ZoomableAsset: View {
                     .font(.system(size: 11, weight: .bold))
                     .padding(.horizontal, 8).padding(.vertical, 4)
                     .background(Capsule().fill(.black.opacity(0.55)))
-                    .padding(.top, 60)
+                    .padding(.top, 8)
             }
         }
         .onAppear(perform: load)
@@ -902,6 +912,7 @@ struct ZoomableImage: UIViewRepresentable {
         sv.contentInsetAdjustmentBehavior = .never
         sv.bouncesZoom = true
         sv.backgroundColor = .clear
+        sv.clipsToBounds = false     // zoomed in, the photo may use the space behind the bars
         let iv = UIImageView()
         iv.contentMode = .scaleAspectFit
         iv.isUserInteractionEnabled = true

@@ -42,12 +42,46 @@ struct CameraScreen: View {
     @State private var importing: ImportedPhoto?
     @Environment(\.scenePhase) private var scenePhase
 
-    /// Card shape: Frame style keeps the whole sensor (3:4) and shows the crop as a frame.
-    private var cardAspect: CGFloat {
-        if camera.captureMode == .video { return 9.0 / 16.0 }
-        // The card is always the photo's shape; Frame zoom draws its frame inside it.
-        return CGFloat(camera.ratio.value)
+    /// Where everything goes. The controls sit in exactly the same place for every ratio; only the card changes.
+    /// Coordinates: inside the safe area, y = 0 just under the clock.
+    private struct Layout {
+        var card = CGRect.zero
+        var radius: CGFloat = 28
+        /// Top of the icon row.
+        var controlsTop: CGFloat = 0
+        /// Free space under the mode switch.
+        var below: CGFloat = 0
+        /// Room for the clock inside the card (full screen only).
+        var topInset: CGFloat = 0
+        /// Part of the card that lies behind the controls.
+        var covered: CGFloat = 0
+    }
 
+    private static let iconsH: CGFloat = 52, shutterH: CGFloat = 84, modesH: CGFloat = 22
+
+    private func layout(_ root: GeometryProxy) -> Layout {
+        let size = root.size, safe = root.safeAreaInsets
+        var l = Layout()
+        // 9:16 and video: full width, from the clock down to just below the shutter.
+        let tallH = max(min(size.width * 16 / 9, size.height - Self.modesH - 18), 1)
+        l.controlsTop = tallH - 12 - Self.shutterH - 8 - Self.iconsH
+        l.below = max(size.height - tallH - 10 - Self.modesH, 0)
+        if camera.fullLayout {
+            l.card = CGRect(x: -safe.leading, y: -safe.top, width: size.width + safe.leading + safe.trailing,
+                            height: size.height + safe.top + safe.bottom)
+            l.radius = 0
+            l.topInset = safe.top
+        } else if camera.captureMode == .video || camera.ratio == .r9x16 {
+            let w = tallH * 9 / 16
+            l.card = CGRect(x: (size.width - w) / 2, y: 0, width: w, height: tallH)
+            l.radius = 24
+        } else {
+            let a = CGFloat(camera.ratio.value), room = max(l.controlsTop - 10, 1)
+            let w = min(size.width - 24, room * a)
+            l.card = CGRect(x: (size.width - w) / 2, y: (room - w / a) / 2, width: w, height: w / a)
+        }
+        l.covered = max(l.card.maxY - l.controlsTop, 0)
+        return l
     }
 
     var body: some View {
@@ -55,41 +89,13 @@ struct CameraScreen: View {
         ZStack {
             Color.black.ignoresSafeArea()
 
-            if camera.fullLayout {
-                // Edge-to-edge preview; controls float on top. The photo = what fills the screen.
-                viewfinder(topInset: root.safeAreaInsets.top + 4, bottomInset: 300)
-                    .ignoresSafeArea()
-                VStack(spacing: 14) {
-                    Spacer()
-                    iconRow.frame(height: 64)
-                    bottomRow
-                    modeSwitch
-                }
-                .padding(.bottom, 8)
-                .padding(.top, 40)
-                .background(alignment: .bottom) {
-                    LinearGradient(colors: [.clear, .black.opacity(0.55)], startPoint: .top, endPoint: .bottom)
-                        .frame(height: 260)
-                        .ignoresSafeArea()
-                        .allowsHitTesting(false)
-                }
-            } else {
-                // Compact: card + icons + shutter row grouped together.
-                VStack(spacing: 0) {
-                    Spacer(minLength: 0)
-                    viewfinder(topInset: 12, bottomInset: 14)
-                        .aspectRatio(cardAspect, contentMode: .fit)
-                        .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
-                        .padding(.horizontal, 16)
-                    Spacer(minLength: 0).frame(maxHeight: 26)
-                    iconRow.frame(height: 64)
-                    Spacer(minLength: 0).frame(maxHeight: 22)
-                    bottomRow
-                    modeSwitch.padding(.top, 10)
-                    Spacer(minLength: 0)
-                }
-                .padding(.bottom, 4)
-            }
+            let l = layout(root)
+            viewfinder(topInset: l.topInset + 12, bottomInset: l.covered + 14)
+                .frame(width: l.card.width, height: l.card.height)
+                .clipShape(RoundedRectangle(cornerRadius: l.radius, style: .continuous))
+                .position(x: l.card.midX, y: l.card.midY)
+                .animation(.easeInOut(duration: 0.28), value: l.card)
+            controls.padding(.bottom, l.below)
 
             if showQuick {
                 Color.black.opacity(0.001).ignoresSafeArea()
@@ -104,7 +110,7 @@ struct CameraScreen: View {
                     }
                     Spacer()
                 }
-                .padding(.top, camera.fullLayout ? root.safeAreaInsets.top + 50 : root.size.height * 0.12)
+                .padding(.top, l.card.minY + l.topInset + 54)
                 .padding(.horizontal, 22)
                 .transition(.scale(scale: 0.85, anchor: .topTrailing).combined(with: .opacity))
             }
@@ -192,6 +198,16 @@ struct CameraScreen: View {
         if w > 0, h > 0 { camera.screenAspect = Double(w / h) }
     }
 
+    /// Icons (or the open tray), shutter row and mode switch.
+    private var controls: some View {
+        VStack(spacing: 0) {
+            Spacer(minLength: 0)
+            iconRow.frame(height: Self.iconsH)
+            bottomRow.frame(height: Self.shutterH).padding(.top, 8)
+            modeSwitch.frame(height: Self.modesH).padding(.top, 22)
+        }
+    }
+
     // MARK: Viewfinder
     private func viewfinder(topInset: CGFloat, bottomInset: CGFloat) -> some View {
         GeometryReader { geo in
@@ -244,6 +260,16 @@ struct CameraScreen: View {
                                height: (frame ?? CGRect(origin: .zero, size: size)).height)
                         .position(x: (frame ?? CGRect(origin: .zero, size: size)).midX,
                                   y: (frame ?? CGRect(origin: .zero, size: size)).midY)
+                }
+                if bottomInset > 20 {
+                    // The card continues behind the controls: darken it, all the way to its edge.
+                    LinearGradient(stops: [.init(color: .clear, location: 0),
+                                           .init(color: .black.opacity(0.42), location: 0.4),
+                                           .init(color: .black.opacity(0.68), location: 1)],
+                                   startPoint: .top, endPoint: .bottom)
+                        .frame(height: bottomInset + 70)
+                        .frame(maxHeight: .infinity, alignment: .bottom)
+                        .allowsHitTesting(false)
                 }
                 if showLevel { LevelOverlay(level: level) }
 
@@ -311,7 +337,9 @@ struct CameraScreen: View {
                         .font(.system(size: max(9, r.height * 0.028), weight: .semibold).monospacedDigit())
                         .foregroundStyle(Color(red: 1, green: 0.56, blue: 0.16).opacity(0.92))
                         .shadow(color: .orange.opacity(0.8), radius: 3)
-                        .position(x: r.maxX - r.width * 0.2, y: r.maxY - min(r.width, r.height) * 0.06)
+                        .position(x: r.maxX - r.width * 0.2, // Stays readable above the controls (in the photo it sits in the corner).
+                                  y: min(r.maxY - min(r.width, r.height) * 0.06,
+                                         bottomInset > 20 ? size.height - bottomInset - 18 : .infinity))
                         .allowsHitTesting(false)
                 }
 
@@ -380,36 +408,32 @@ struct CameraScreen: View {
                     .foregroundStyle(.white)
                 }
                 Spacer()
-                Button {
-                    UISelectionFeedbackGenerator().selectionChanged()
-                    coach.toggle(camera)
-                } label: {
-                    Image(systemName: "wand.and.stars")
-                        .font(.system(size: 15, weight: .bold))
-                        .foregroundStyle(coach.phase == .off ? Color.white : .black)
-                        .frame(width: 44, height: 34)
-                        .background(Capsule().fill(coach.phase == .off ? Color.black.opacity(0.55) : .yellow))
-                        .overlay(Capsule().stroke(.white.opacity(0.25), lineWidth: 0.5))
-                        .shadow(color: .black.opacity(0.5), radius: 4)
-                        .contentShape(Rectangle())
+                HStack(spacing: 0) {
+                    Button {
+                        UISelectionFeedbackGenerator().selectionChanged()
+                        coach.toggle(camera)
+                    } label: { cornerIcon("wand.and.stars", on: coach.phase != .off) }
+                    .accessibilityLabel(L("Help me frame"))
+                    Button {
+                        withAnimation(.easeOut(duration: 0.18)) { showQuick.toggle() }
+                    } label: { cornerIcon("ellipsis") }
                 }
-                .accessibilityLabel(L("Help me frame"))
-                Button {
-                    withAnimation(.easeOut(duration: 0.18)) { showQuick.toggle() }
-                } label: {
-                    Image(systemName: "ellipsis")
-                        .font(.system(size: 17, weight: .bold))
-                        .foregroundStyle(.white)
-                        .frame(width: 44, height: 34)
-                        .background(Capsule().fill(.black.opacity(0.55)))
-                        .overlay(Capsule().stroke(.white.opacity(0.25), lineWidth: 0.5))
-                        .shadow(color: .black.opacity(0.5), radius: 4)
-                        .contentShape(Rectangle())
-                }
+                .padding(.top, -6).padding(.trailing, -6)
             }
             .padding(12)
             Spacer()
         }
+    }
+
+    /// Small round button; the touch area is larger than what you see.
+    private func cornerIcon(_ name: String, on: Bool = false) -> some View {
+        Image(systemName: name)
+            .font(.system(size: 13, weight: .semibold))
+            .foregroundStyle(on ? Color.black : .white)
+            .frame(width: 32, height: 32)
+            .background(Circle().fill(on ? Color.yellow : .black.opacity(0.42)))
+            .frame(width: 42, height: 44)
+            .contentShape(Rectangle())
     }
 
     private func badge(_ text: String, dim: Bool = false) -> some View {
@@ -425,53 +449,43 @@ struct CameraScreen: View {
         VStack(spacing: 10) {
             Spacer()
             if camera.manualMode { manualBar }
-            HStack(spacing: 10) {
-                trayButton(.temp) {
-                    Image(systemName: "thermometer.medium").font(.system(size: 16, weight: .semibold))
-                        .frame(width: 46, height: 46)
-                        .background(Circle().fill(abs(camera.settings.temperature) > 0.02 ? Color.white : .black.opacity(0.5)))
-                        .foregroundStyle(abs(camera.settings.temperature) > 0.02 ? Color.black : .white)
+            HStack(spacing: 8) {
+                trayButton(.temp, tint: abs(camera.settings.temperature) > 0.02) {
+                    if tray == .temp {
+                        Text(verbatim: "\(kelvin(camera.settings.temperature))K")
+                    } else {
+                        Image(systemName: "thermometer.medium")
+                    }
                 }
                 if camera.lensPresets.count > 1 || camera.position == .back {
-                    trayButton(.focal) {
-                        Text(focalLabel(camera.zoomDisplay))
-                            .font(.system(size: 17, weight: .semibold).monospacedDigit())
-                            .foregroundStyle(.white)
-                            .frame(width: 46, height: 46)
-                            .background(Circle().fill(.black.opacity(0.5)))
-                    }
+                    trayButton(.focal) { Text(focalLabel(camera.zoomDisplay)) }
                 }
-                trayButton(.ev) {
-                    HStack(spacing: 6) {
-                        Image(systemName: "sun.max").font(.system(size: 15, weight: .semibold))
+                trayButton(.ev, tint: abs(camera.exposureBias) >= 0.05) {
+                    HStack(spacing: 4) {
+                        Image(systemName: "sun.max").font(.system(size: 12, weight: .semibold))
                         Text(abs(camera.exposureBias) < 0.05 ? "0" : String(format: "%+.1f", camera.exposureBias))
-                            .font(.system(size: 17, weight: .semibold).monospacedDigit())
                     }
-                    .foregroundStyle(abs(camera.exposureBias) >= 0.05 ? Color.yellow : .white)
-                    .padding(.horizontal, 16)
-                    .frame(height: 46)
-                    .background(Capsule().fill(.black.opacity(0.5)))
                 }
             }
-            .padding(.bottom, 14)
+            .padding(.bottom, 9)
         }
     }
 
-    /// A card control; while its tray is open it turns into a "close" chevron.
-    private func trayButton<C: View>(_ t: Tray, @ViewBuilder _ label: () -> C) -> some View {
-        Button {
+    /// Small control in the card. White while its tray is open (it then shows the live value); yellow when changed.
+    private func trayButton<C: View>(_ t: Tray, tint: Bool = false, @ViewBuilder _ label: () -> C) -> some View {
+        let open = tray == t
+        return Button {
             UISelectionFeedbackGenerator().selectionChanged()
-            withAnimation(.easeOut(duration: 0.2)) { tray = tray == t ? nil : t }
+            withAnimation(.easeOut(duration: 0.2)) { tray = open ? nil : t }
         } label: {
-            if tray == t {
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 17, weight: .bold))
-                    .foregroundStyle(.white)
-                    .frame(width: 46, height: 46)
-                    .background(Circle().fill(.black.opacity(0.5)))
-            } else {
-                label()
-            }
+            label()
+                .font(.system(size: 14, weight: .semibold).monospacedDigit())
+                .foregroundStyle(open ? Color.black : tint ? .yellow : .white)
+                .padding(.horizontal, 10)
+                .frame(minWidth: 34, minHeight: 34)
+                .background(Capsule().fill(open ? Color.white : .black.opacity(0.42)))
+                .frame(height: 44)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
     }
@@ -508,12 +522,12 @@ struct CameraScreen: View {
                     let on = abs(camera.zoomDisplay - stop.z) < 0.03
                     Button { camera.setZoom(stop.z) } label: {
                         VStack(spacing: -2) {
-                            Text(focalLabel(stop.z)).font(.system(size: 19, weight: .medium).monospacedDigit())
-                            if let m = stop.mult { Text(m).font(.system(size: 10, weight: .semibold)) }
+                            Text(focalLabel(stop.z)).font(.system(size: 17, weight: .medium).monospacedDigit())
+                            if let m = stop.mult { Text(m).font(.system(size: 9, weight: .semibold)) }
                         }
                         .foregroundStyle(on ? Color.black : .white)
-                        .frame(width: 54, height: 54)
-                        .background(Circle().fill(on ? Color.white : Color.white.opacity(0.14)))
+                        .frame(width: 48, height: 48)
+                        .background(Circle().fill(on ? Color.white : Self.toolFill))
                     }
                     .buttonStyle(.plain)
                 }
@@ -522,10 +536,6 @@ struct CameraScreen: View {
             HStack(spacing: 12) {
                 roundTool("arrow.uturn.backward") { camera.resetExposure() }
                 roundTool(nil, text: "A", on: abs(camera.exposureBias) < 0.05) { camera.setExposureBias(0) }
-                VStack(spacing: 4) {
-                    Text(String(format: "%.1f", camera.exposureBias))
-                        .font(.system(size: 13, weight: .semibold).monospacedDigit())
-                        .foregroundStyle(.white)
                     Slider(value: Binding(
                         get: { Double(camera.exposureBias) },
                         set: { v in
@@ -536,21 +546,15 @@ struct CameraScreen: View {
                             camera.setExposureBias(abs(snapped) < 0.05 ? 0 : snapped)
                         }), in: -2...2)
                         .tint(.white)
-                }
             }
             .padding(.horizontal, 22)
         case .temp:
             HStack(spacing: 12) {
-                VStack(spacing: 4) {
-                    Text("\(kelvin(camera.settings.temperature))K")
-                        .font(.system(size: 13, weight: .semibold).monospacedDigit())
-                        .foregroundStyle(.white)
-                    ZStack {
-                        LinearGradient(colors: [Color(red: 0.4, green: 0.5, blue: 1), Color(red: 0.95, green: 0.6, blue: 0.35)],
-                                       startPoint: .leading, endPoint: .trailing)
-                            .frame(height: 34).clipShape(Capsule())
-                        Slider(value: $camera.settings.temperature, in: -1...1).tint(.clear).padding(.horizontal, 6)
-                    }
+                ZStack {
+                    LinearGradient(colors: [Color(red: 0.4, green: 0.5, blue: 1), Color(red: 0.95, green: 0.6, blue: 0.35)],
+                                   startPoint: .leading, endPoint: .trailing)
+                        .frame(height: 32).clipShape(Capsule())
+                    Slider(value: $camera.settings.temperature, in: -1...1).tint(.clear).padding(.horizontal, 6)
                 }
                 roundTool(nil, text: "A", on: abs(camera.settings.temperature) < 0.02) { camera.settings.temperature = 0 }
                 roundTool("sun.max", on: abs(camera.settings.temperature - 0.25) < 0.02) { camera.settings.temperature = 0.25 }
@@ -561,6 +565,9 @@ struct CameraScreen: View {
             EmptyView()
         }
     }
+
+    /// Works on black and on top of the picture.
+    private static let toolFill = Color(white: 0.17).opacity(0.88)
 
     /// Kelvin shown for the look's warmth slider (warmer look = lower colour temperature light).
     private func kelvin(_ t: Double) -> Int { Int((5500 + t * 2500) / 50) * 50 }
@@ -576,8 +583,8 @@ struct CameraScreen: View {
                 else { Text(text ?? "").font(.system(size: 20, weight: .medium)) }
             }
             .foregroundStyle(on ? Color.black : .white)
-            .frame(width: 50, height: 50)
-            .background(Circle().fill(on ? Color.white : Color.white.opacity(0.14)))
+            .frame(width: 42, height: 42)
+            .background(Circle().fill(on ? Color.white : Self.toolFill))
         }
         .buttonStyle(.plain)
     }
@@ -816,7 +823,18 @@ struct CameraScreen: View {
 
     // MARK: Bottom row
     private var bottomRow: some View {
-        HStack {
+        ZStack {
+            shutterButton
+            HStack {
+                galleryButton
+                Spacer()
+                lookButton
+            }
+            .padding(.horizontal, 30)
+        }
+    }
+
+    private var galleryButton: some View {
             Group {
                 if let roll = rolls.active, camera.captureMode == .photo {
                     // Film loaded: show the canister and counter instead of the last photo.
@@ -851,9 +869,9 @@ struct CameraScreen: View {
                 camera.stop()
                 showGallery = true
             }
+    }
 
-            Spacer()
-
+    private var shutterButton: some View {
             ZStack {
                 Circle().stroke(.white, lineWidth: 4).frame(width: 78, height: 78)
                 if camera.captureMode == .video {
@@ -877,23 +895,22 @@ struct CameraScreen: View {
                     .onChanged { _ in shutterDown() }
                     .onEnded { _ in shutterUp() }
             )
+    }
 
-            Spacer()
-
-            Button { showLooks = true } label: {
-                VStack(spacing: 5) {
-                    LookIcon(look: camera.look, size: 60)
-                    // Long names shrink a little instead of being cut off.
+    private var lookButton: some View {
+        Button { showLooks = true } label: {
+            LookIcon(look: camera.look, size: 60)
+                .overlay(alignment: .bottom) {
+                    // Hangs below the icon, so the icon lines up with the last photo.
                     Text(camera.look.name)
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(.white.opacity(0.85))
                         .lineLimit(1)
                         .minimumScaleFactor(0.6)
-                        .frame(width: 84)
+                        .frame(width: 88)
+                        .offset(y: 18)
                 }
-            }
         }
-        .padding(.horizontal, 30)
     }
 
     /// Tap = one photo; hold (photo mode, no timer) = burst.
