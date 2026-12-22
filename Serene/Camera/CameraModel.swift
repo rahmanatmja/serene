@@ -110,6 +110,8 @@ final class CameraModel: NSObject, ObservableObject {
         didSet {
             guard dualMode != oldValue else { return }
             dualBackData = nil
+            dualHold = nil
+            freezeDual(nil)
             if dualMode {
                 if nightMode { nightMode = false }
                 if doubleExposure { doubleExposure = false }
@@ -125,6 +127,43 @@ final class CameraModel: NSObject, ObservableObject {
     /// The big picture in the viewfinder comes from the front camera.
     var mainIsFront: Bool { dualLive ? dualSwapped : position == .front }
     private var dualBackData: Data?
+    /// Dual: take the two photos one after the other (two presses) instead of at the same moment.
+    @Published var dualStep = UserDefaults.standard.bool(forKey: "dualStep") {
+        didSet {
+            UserDefaults.standard.set(dualStep, forKey: "dualStep")
+            if dualHolding { retakeDual() }
+        }
+    }
+    /// Dual: show both cameras in the viewfinder, or only the big picture.
+    @Published var dualShowBoth = (UserDefaults.standard.object(forKey: "dualShowBoth") as? Bool) ?? true {
+        didSet {
+            UserDefaults.standard.set(dualShowBoth, forKey: "dualShowBoth")
+            lock.lock(); _dualBoth = dualShowBoth; lock.unlock()
+        }
+    }
+    /// One by one: the first photo is taken and frozen in the viewfinder, the second is next.
+    @Published private(set) var dualHolding = false
+    private struct DualHold {
+        let recipe: FilmRecipe
+        let angle: CGFloat
+        let swapped: Bool
+        var data: Data?
+    }
+    private var dualHold: DualHold?      // main thread
+
+    private func freezeDual(_ image: CIImage?) {
+        lock.lock(); _frozen = image; lock.unlock()
+        dualHolding = image != nil
+    }
+
+    /// Throws the first photo away and starts again.
+    func retakeDual() {
+        guard dualHolding else { return }
+        dualHold = nil
+        freezeDual(nil)
+        isCapturing = false
+        if !dualLive { finishDual() }
+    }
     /// Night mode: several frames merged into one cleaner photo.
     @Published var nightMode = false {
         didSet { if nightMode && dualMode { dualMode = false } }
@@ -398,6 +437,8 @@ final class CameraModel: NSObject, ObservableObject {
     private var _dualFlip = false
     private var _dualBack: CIImage?
     private var _dualFront: CIImage?
+    private var _dualBoth = (UserDefaults.standard.object(forKey: "dualShowBoth") as? Bool) ?? true
+    private var _frozen: CIImage?
     private var _renderLook: FilmLook = CameraModel.savedLook()
     private var _renderSettings: FilmSettings = CameraModel.savedLook().defaults
     private var _effectSeed = Int.random(in: 0..<1000)
@@ -413,6 +454,7 @@ final class CameraModel: NSObject, ObservableObject {
 
     var latestFrame: CIImage? {
         lock.lock(); defer { lock.unlock() }
+        if let _frozen { return _frozen }
         if _dualOn { return _dualFlip ? _dualFront : _dualBack }
         return _latestFrame
     }
@@ -421,8 +463,16 @@ final class CameraModel: NSObject, ObservableObject {
         lock.lock(); defer { lock.unlock() }
         return _frameSerial
     }
-    /// Dual: the small picture.
+    /// Dual: the small picture shown in the viewfinder. Once the first photo is frozen it is always there.
     var dualInset: CIImage? {
+        lock.lock()
+        let hidden = _dualOn && !_dualBoth && _frozen == nil
+        let single = !_dualOn && _frozen != nil ? _latestFrame : nil
+        lock.unlock()
+        return hidden ? nil : single ?? dualSmallFrame
+    }
+    /// Dual: the small picture, shown or not.
+    private var dualSmallFrame: CIImage? {
         lock.lock(); defer { lock.unlock() }
         return _dualOn ? (_dualFlip ? _dualBack : _dualFront) : nil
     }
@@ -467,6 +517,7 @@ final class CameraModel: NSObject, ObservableObject {
 
     func stop() {
         if isRecording { stopRecording() }
+        retakeDual()
         stopBurst()
         LocationTagger.shared.stop()
         if motion.isDeviceMotionActive { motion.stopDeviceMotionUpdates() }
@@ -670,6 +721,7 @@ final class CameraModel: NSObject, ObservableObject {
     func flipCamera() {
         guard !isRecording else { return }
         if dualLive {
+            guard !dualHolding else { return }
             let swapped = !dualSwapped
             dualSwapped = swapped
             sessionQueue.async { self.focusDual(onFront: swapped) }
@@ -891,8 +943,41 @@ final class CameraModel: NSObject, ObservableObject {
         let photoAngle = outputAngle(front: swapped)
         let flash = flashMode
         let inRoll = RollStore.shared.active != nil
-        let small = dualInset
-        let fail = { DispatchQueue.main.async { self.isCapturing = false; self.toast = L("The photo could not be taken") } }
+        let small = dualSmallFrame
+        let fail = {
+            DispatchQueue.main.async {
+                self.dualHold = nil
+                self.freezeDual(nil)
+                self.isCapturing = false
+                self.toast = L("The photo could not be taken")
+            }
+        }
+
+        // One by one, first press: take the big picture and freeze it.
+        if dualStep && dualHold == nil {
+            dualHold = DualHold(recipe: recipe, angle: held, swapped: swapped)
+            freezeDual(latestFrame)
+            sessionQueue.async {
+                guard self.dualOn, let dual = self.dual else { fail(); return }
+                dual.capture(front: swapped, angle: photoAngle, mirrored: swapped && mirror, flash: flash) { data in
+                    guard let data else { fail(); return }
+                    DispatchQueue.main.async {
+                        guard self.dualHold != nil else { return }     // "take again" was pressed
+                        self.dualHold?.data = data
+                        self.isCapturing = false
+                        self.toast = L("First photo kept. Now the small one.")
+                    }
+                }
+            }
+            return
+        }
+        // Second press: the kept photo + the small picture of this moment.
+        let first = dualHold
+        var recipe = recipe
+        if let first { recipe.aspect = first.recipe.aspect }
+        dualHold = nil
+        if first != nil { freezeDual(nil) }
+
         sessionQueue.async {
             guard self.dualOn, let dual = self.dual, var inset = small else { fail(); return }
             // The small picture is the frame that was on screen when the shutter was pressed.
@@ -916,6 +1001,10 @@ final class CameraModel: NSObject, ObservableObject {
                 }
             }
             processor.toRoll = inRoll
+            if let first, let data = first.data {
+                processor.processDual(main: data, inset: CIImage(cgImage: cg), heldAt: first.angle)
+                return
+            }
             dual.capture(front: swapped, angle: photoAngle, mirrored: swapped && mirror, flash: flash) { data in
                 guard let data else { fail(); return }
                 processor.processDual(main: data, inset: CIImage(cgImage: cg), heldAt: held)
@@ -1484,8 +1573,9 @@ final class CameraModel: NSObject, ObservableObject {
     // MARK: Dual (back + front)
     private func continueDual(with backData: Data) {
         dualBackData = backData
-        toast = L("Now smile — front camera…")
+        toast = dualStep ? L("First photo kept. Now the small one.") : L("Now smile — front camera…")
         flipCamera()
+        if dualStep { isCapturing = false; return }      // the second photo is yours to take
         // Queued after the camera switch on the session queue, so it runs as soon as the front camera is live;
         // a short pause lets exposure settle on the face.
         sessionQueue.async {
@@ -1499,6 +1589,7 @@ final class CameraModel: NSObject, ObservableObject {
 
     private func finishDual() {
         dualBackData = nil
+        freezeDual(nil)
         if position == .front { flipCamera() }
     }
 
@@ -1618,6 +1709,7 @@ final class CameraModel: NSObject, ObservableObject {
         let dualFirst = dualMode && !burst && !isDouble && dualBackData == nil && position == .back
         let dualSecond = dualMode && dualBackData != nil && position == .front
         let dualBack = dualSecond ? dualBackData : nil
+        if dualFirst && dualStep { freezeDual(latestFrame) }
         let hold = (isDouble && first == nil) || dualFirst
 
         sessionQueue.async {

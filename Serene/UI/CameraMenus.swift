@@ -286,6 +286,7 @@ struct ModeSheet: View {
                 if camera.position == .back || camera.dualMode {
                     row("person.crop.rectangle.stack", L("Dual"), L("Back and front camera together. Tap the small picture to swap."),
                         on: camera.dualMode) { camera.dualMode.toggle() }
+                    if camera.dualMode { dualOptions }
                 }
                 row("film", L("Film roll"),
                     RollStore.shared.active.map { LF("%d of %d shots taken", $0.shots.count, $0.size) }
@@ -297,6 +298,30 @@ struct ModeSheet: View {
             .padding(24)
         }
         .foregroundStyle(.white)
+    }
+
+    private var dualOptions: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            option(L("Take"), $camera.dualStep, L("Together"), L("One by one"))
+            option(L("Viewfinder"), Binding(get: { !camera.dualShowBoth }, set: { camera.dualShowBoth = !$0 }),
+                   L("Both"), L("Only one"))
+            Text(camera.dualStep ? L("First press: the big picture, which then stays frozen. Second press: the small one.")
+                                 : L("One press takes both at the same moment."))
+                .font(.system(size: 12)).foregroundStyle(.white.opacity(0.55))
+        }
+        .padding(14)
+        .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(Color.white.opacity(0.06)))
+    }
+
+    private func option(_ title: String, _ value: Binding<Bool>, _ off: String, _ on: String) -> some View {
+        HStack {
+            Text(title).font(.system(size: 14, weight: .medium)).frame(width: 84, alignment: .leading)
+            Picker(title, selection: value) {
+                Text(off).tag(false)
+                Text(on).tag(true)
+            }
+            .pickerStyle(.segmented)
+        }
     }
 
     private func row(_ icon: String, _ title: String, _ detail: String, on: Bool,

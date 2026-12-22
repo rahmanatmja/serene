@@ -228,7 +228,7 @@ struct CameraScreen: View {
                         onTap: { p, s in
                             if showLooks { showLooks = false; return }
                             if tray != nil { withAnimation(.easeOut(duration: 0.2)) { tray = nil }; return }
-                            if camera.dualLive && dualInsetRect(in: s).contains(p) { camera.flipCamera(); return }
+                            if camera.dualLive && camera.dualInset != nil && dualInsetRect(in: s).contains(p) { camera.flipCamera(); return }
                             focus(at: p, in: s, lock: false)
                         },
                         onLongPress: { p, s in focus(at: p, in: s, lock: true) },
@@ -376,7 +376,7 @@ struct CameraScreen: View {
             HStack(alignment: .top) {
                 // Dual: this corner belongs to the small picture.
                 VStack(alignment: .leading, spacing: 5) {
-                    if camera.dualLive { EmptyView() } else {
+                    if camera.dualLive || camera.dualHolding { EmptyView() } else {
                     if camera.aeafLocked { badge(L("AE/AF LOCK")) }
                     if let roll = rolls.active, camera.captureMode == .photo {
                         badge("🎞 \(roll.shots.count)/\(roll.size)")
@@ -449,6 +449,16 @@ struct CameraScreen: View {
         VStack(spacing: 10) {
             Spacer()
             if camera.manualMode { manualBar }
+            if camera.dualHolding {
+                Button { camera.retakeDual() } label: {
+                    Label(L("Retake first photo"), systemImage: "arrow.counterclockwise")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.black)
+                        .padding(.horizontal, 12).frame(height: 32)
+                        .background(Capsule().fill(Color.yellow))
+                }
+                .buttonStyle(.plain)
+            }
             HStack(spacing: 8) {
                 trayButton(.temp, tint: abs(camera.settings.temperature) > 0.02) {
                     if tray == .temp {
@@ -772,7 +782,7 @@ struct CameraScreen: View {
                 Button { camera.flipCamera() } label: {
                     icon("arrow.triangle.2.circlepath")
                 }
-                .disabled(camera.isRecording)
+                .disabled(camera.isRecording || camera.dualHolding)
             }
             .padding(.horizontal, 24)
         }
