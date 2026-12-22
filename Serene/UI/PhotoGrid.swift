@@ -44,6 +44,8 @@ struct PhotoGrid: UIViewRepresentable {
         v.backgroundColor = .black
         v.indicatorStyle = .white
         v.alwaysBounceVertical = true
+        // A tap near the clock (right above the gallery buttons) must not throw you to the oldest photo.
+        v.scrollsToTop = false
         v.contentInsetAdjustmentBehavior = .never
         context.coordinator.attach(v)
         return v
