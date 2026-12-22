@@ -324,6 +324,16 @@ final class CameraModel: NSObject, ObservableObject {
     private var device: AVCaptureDevice?
     private var currentInput: AVCaptureDeviceInput?
     private var inFlight: [Int64: PhotoCaptureProcessor] = [:]
+    /// Latest single shot: the shutter opens again once it is taken, not once it is saved.
+    private var latestShot: Int64 = 0
+    private var latestShotTaken = true
+    /// Photos the camera still has to hand over; the camera isn't switched or stopped before that.
+    private let pendingPhotos = DispatchGroup()
+
+    /// Main thread. Up to 4 photos are processed at once.
+    private func reopenShutter() {
+        if latestShotTaken && inFlight.count < 4 { isCapturing = false }
+    }
     private var configured = false
     private var biasStart: Float = 0
     private var countdownTimer: Timer?
@@ -379,6 +389,8 @@ final class CameraModel: NSObject, ObservableObject {
 
     // MARK: Thread-safe hand-off to the preview renderer
     private let lock = NSLock()
+    /// Hides the dark moment while the physical lens changes.
+    let lens = LensTransition()
     private var _latestFrame: CIImage?
     private var _frameSerial = 0
     private var _recordOutputOn = false
@@ -460,6 +472,7 @@ final class CameraModel: NSObject, ObservableObject {
         if motion.isDeviceMotionActive { motion.stopDeviceMotionUpdates() }
         cancelCountdown()
         sessionQueue.async {
+            _ = self.pendingPhotos.wait(timeout: .now() + 3)
             self.videoQueue.sync { self.finishRecording() }
             if self.session.isRunning { self.session.stopRunning() }
             self.dual?.stop()
@@ -577,6 +590,7 @@ final class CameraModel: NSObject, ObservableObject {
     /// Swaps the active camera input. Call inside begin/commitConfiguration.
     private func attach(_ newDevice: AVCaptureDevice) {
         if let currentInput, currentInput.device.uniqueID == newDevice.uniqueID { return }
+        _ = pendingPhotos.wait(timeout: .now() + 3)
         if let currentInput { session.removeInput(currentInput) }
         guard let input = try? AVCaptureDeviceInput(device: newDevice), session.canAddInput(input) else {
             if let old = currentInput, session.canAddInput(old) { session.addInput(old) }
@@ -738,9 +752,17 @@ final class CameraModel: NSObject, ObservableObject {
             z = max(z, cur.mult)
         }
         if stop.device.uniqueID != device?.uniqueID {
+            // Another physical lens: the viewfinder keeps the last picture (zooming) until the new lens is ready.
+            var ratio = z / max(totalZoom, 0.01)
+            if frameStyle, let old = stops.first(where: { $0.device.uniqueID == device?.uniqueID }) {
+                ratio = stop.mult / old.mult
+            }
+            _ = pendingPhotos.wait(timeout: .now() + 3)
+            lens.begin(from: latestFrame, ratio: ratio)
             session.beginConfiguration()
             attach(stop.device)
             session.commitConfiguration()
+            lens.switched()
             move = .jump
         }
         guard let device else { return }
@@ -787,6 +809,7 @@ final class CameraModel: NSObject, ObservableObject {
     // MARK: Dual (both cameras live). sessionQueue.
     private func enterDual() {
         guard configured, !dualOn, captureMode == .photo, DualCamera.isSupported else { return }
+        _ = pendingPhotos.wait(timeout: .now() + 3)
         session.stopRunning()
         let d = dual ?? DualCamera()
         d.onFrame = { [weak self] isFront, image in
@@ -1091,6 +1114,7 @@ final class CameraModel: NSObject, ObservableObject {
 
     private func applyCaptureMode(_ mode: CaptureMode) {
         guard configured, !dualOn else { return }
+        _ = pendingPhotos.wait(timeout: .now() + 3)
         videoQueue.sync { self.finishRecording() }
         session.beginConfiguration()
         if mode == .video {
@@ -1181,7 +1205,8 @@ final class CameraModel: NSObject, ObservableObject {
         motion.startDeviceMotionUpdates(to: .main) { [weak self] data, _ in
             guard let self, let g = data?.gravity else { return }
             var angle = self.captureAngle
-            let tilt = atan2(g.x, -g.y) * 180 / .pi
+            // Pointing (almost) straight down or up there is no horizon.
+            let tilt = hypot(g.x, g.y) > 0.5 ? atan2(g.x, -g.y) * 180 / .pi : 0
             self.rollDegrees = tilt - (tilt / 90).rounded() * 90
             if abs(g.x) > 0.7 && abs(g.x) > abs(g.y) {
                 angle = g.x < 0 ? 0 : 180           // top of phone pointing left : right
@@ -1443,6 +1468,11 @@ final class CameraModel: NSObject, ObservableObject {
             target = dims.min { abs(Int($0.width) * Int($0.height) - 12_192_768) < abs(Int($1.width) * Int($1.height) - 12_192_768) }!
         }
         photoOutput.maxPhotoDimensions = target
+        // Quick shots after each other: the next photo can be taken while the last one is still processed.
+        if photoOutput.isZeroShutterLagSupported {
+            photoOutput.isZeroShutterLagEnabled = true
+            if photoOutput.isResponsiveCaptureSupported { photoOutput.isResponsiveCaptureEnabled = true }
+        }
     }
 
     // MARK: Dual (back + front)
@@ -1636,7 +1666,8 @@ final class CameraModel: NSObject, ObservableObject {
                 DispatchQueue.main.async {
                     guard let self else { return }
                     self.inFlight[uid] = nil
-                    if !burst { self.isCapturing = false }
+                    if uid == self.latestShot { self.latestShotTaken = true }
+                    self.reopenShutter()
                     switch result {
                     case .success(.saved(let thumb)):
                         self.lastThumbnail = thumb
@@ -1660,7 +1691,23 @@ final class CameraModel: NSObject, ObservableObject {
             }
             processor.dualBack = dualBack
             processor.toRoll = inRoll && !hold
-            DispatchQueue.main.sync { self.inFlight[uid] = processor }
+            // Two-step shots (double exposure, Dual, film roll) finish completely before the next one.
+            if !burst && !isDouble && !dualFirst && !dualSecond && !inRoll {
+                processor.onCaptured = { [weak self] in
+                    DispatchQueue.main.async {
+                        guard let self else { return }
+                        if uid == self.latestShot { self.latestShotTaken = true }
+                        self.reopenShutter()
+                    }
+                }
+            }
+            let pending = self.pendingPhotos
+            pending.enter()
+            processor.onDelivered = { pending.leave() }
+            DispatchQueue.main.sync {
+                self.inFlight[uid] = processor
+                if !burst { self.latestShot = uid; self.latestShotTaken = false }
+            }
             self.photoOutput.capturePhoto(with: photoSettings, delegate: processor)
         }
     }
@@ -1676,6 +1723,7 @@ extension CameraModel: AVCaptureVideoDataOutputSampleBufferDelegate, AVCaptureAu
         }
         guard let buffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
         let image = CIImage(cvPixelBuffer: buffer)
+        if output === videoOutput, lens.shouldHold(adjusting: device?.isAdjustingExposure ?? false) { return }
         lock.lock()
         let separate = _recordOutputOn
         if output === videoOutput {

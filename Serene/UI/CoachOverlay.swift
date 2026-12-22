@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Framing helper on the viewfinder: the suggested frame, what to do, and one-tap zoom / looks.
+/// Framing helper on the viewfinder: the suggested frame and one thing to do.
 struct CoachOverlay: View {
     @ObservedObject var coach: FramingCoach
     @ObservedObject var camera: CameraModel
@@ -32,28 +32,15 @@ struct CoachOverlay: View {
                 .background(Capsule().fill(done ? Color.green : .black.opacity(0.62)))
                 .allowsHitTesting(false)
 
-                HStack(spacing: 8) {
-                    if let z = coach.zoom, coach.phase == .guiding {
-                        Button { camera.setZoom(z) } label: {
-                            Text(LF("Zoom to %dmm", Int((24 * z).rounded())))
-                                .font(.system(size: 13, weight: .semibold))
-                                .foregroundStyle(.black)
-                                .padding(.horizontal, 12).frame(height: 32)
-                                .background(Capsule().fill(Color.yellow))
-                        }
-                        .buttonStyle(.plain)
+                if let z = coach.zoom, coach.phase == .guiding {
+                    Button { camera.setZoom(z) } label: {
+                        Text(LF("Zoom to %dmm", Int((24 * z).rounded())))
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(.black)
+                            .padding(.horizontal, 12).frame(height: 32)
+                            .background(Capsule().fill(Color.yellow))
                     }
-                    if let s = coach.score {
-                        Text(LF("Scene score %d", s))
-                            .font(.system(size: 11, weight: .medium).monospacedDigit())
-                            .foregroundStyle(.white.opacity(0.75))
-                            .padding(.horizontal, 9).frame(height: 24)
-                            .background(Capsule().fill(.black.opacity(0.45)))
-                            .allowsHitTesting(false)
-                    }
-                }
-                if !coach.looks.isEmpty && !camera.isRecording {
-                    LookChips(looks: coach.looks, selected: camera.look.id) { camera.select($0) }
+                    .buttonStyle(.plain)
                 }
             }
             .frame(maxWidth: .infinity)

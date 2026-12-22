@@ -15,9 +15,6 @@ final class FramingCoach: ObservableObject {
     @Published private(set) var icon = "sparkles"
     /// Zoom that would make the suggested framing fill the picture.
     @Published private(set) var zoom: CGFloat?
-    /// The phone's own photo-quality estimate of the current view, 0…100 (iOS 18+).
-    @Published private(set) var score: Int?
-    @Published private(set) var looks: [FilmLook] = []
 
     private weak var camera: CameraModel?
     private let queue = DispatchQueue(label: "serene.coach", qos: .userInitiated)
@@ -27,6 +24,12 @@ final class FramingCoach: ObservableObject {
     private var run = 0                 // main thread; results of an older run are ignored
     private var busy = false
     private var angle: CGFloat = 90
+    // One instruction at a time — main thread.
+    private enum Step { case sideways, updown, size, tilt }
+    private var step: Step?
+    private var direction: CGFloat = 0
+    private var steady: CGRect?
+    private var alignedSince: Date?
 
     // Tracking — queue only.
     private var plan: FramingPlan?
@@ -57,8 +60,9 @@ final class FramingCoach: ObservableObject {
         phase = .off
         box = nil
         zoom = nil
-        score = nil
-        looks = []
+        step = nil
+        steady = nil
+        alignedSince = nil
         hint = ""
     }
 
@@ -82,11 +86,12 @@ final class FramingCoach: ObservableObject {
             self.smooth = found.plan?.subject
             self.lost = 0
             self.lastCrop = s.crop
-            let looks = SceneLooks.suggest(found.scene)
             DispatchQueue.main.async {
                 guard id == self.run else { return }
-                self.looks = looks
-                self.score = found.score
+                if found.alreadyGood {
+                    self.finish(L("Looks good — shoot"), icon: "checkmark.circle.fill", good: true)
+                    return
+                }
                 guard found.plan != nil else {
                     self.finish(L("No clear subject. Point at something and try again."), icon: "questionmark.circle")
                     return
@@ -98,16 +103,17 @@ final class FramingCoach: ObservableObject {
     }
 
     /// Shows a last message, then switches off.
-    private func finish(_ text: String, icon: String) {
+    private func finish(_ text: String, icon: String, good: Bool = false) {
         timer?.invalidate()
         timer = nil
         hint = text
         self.icon = icon
         box = nil
         zoom = nil
-        phase = .guiding
+        phase = good ? .aligned : .guiding
+        if good { UINotificationFeedbackGenerator().notificationOccurred(.success) }
         let id = run
-        DispatchQueue.main.asyncAfter(deadline: .now() + 4) { if id == self.run { self.stop() } }
+        DispatchQueue.main.asyncAfter(deadline: .now() + (good ? 2.5 : 4)) { if id == self.run { self.stop() } }
     }
 
     private func sample() -> Sample? {
@@ -180,43 +186,76 @@ final class FramingCoach: ObservableObject {
         return plan.box(subjectNow: now)
     }
 
-    private func show(_ upright: CGRect, _ s: Sample) {
-        let dx = upright.midX - 0.5, dy = upright.midY - 0.5
-        let size = upright.width
-        let was = phase
-        // A little slack once aligned, so it doesn't flicker.
-        let slack: CGFloat = was == .aligned ? 1.6 : 1
-        let centred = abs(dx) < 0.045 * slack && abs(dy) < 0.045 * slack
-        let sized = abs(size - 1) < 0.08 * slack
-        box = Self.toScreen(upright, angle: s.angle)
-        zoom = size < 0.92 ? s.zoom / size : nil
+    /// One instruction at a time: it stays until that part is right, then comes the next one.
+    private func show(_ raw: CGRect, _ s: Sample) {
+        // Calm the box down; hand shake shouldn't move it.
+        var b = raw
+        if let o = steady {
+            let a: CGFloat = 0.35
+            b = CGRect(x: o.minX + (raw.minX - o.minX) * a, y: o.minY + (raw.minY - o.minY) * a,
+                       width: o.width + (raw.width - o.width) * a, height: o.height + (raw.height - o.height) * a)
+        }
+        steady = b
+        let dx = b.midX - 0.5, dy = b.midY - 0.5
+        func off(_ st: Step) -> CGFloat {
+            switch st {
+            case .sideways: return abs(dx) / 0.05
+            case .updown: return abs(dy) / 0.05
+            case .size: return abs(b.width - 1) / 0.1
+            case .tilt: return abs(s.roll) < 20 ? CGFloat(abs(s.roll)) / 2.5 : 0
+            }
+        }
+        func way(_ st: Step) -> CGFloat {
+            switch st {
+            case .sideways: return dx < 0 ? -1 : 1
+            case .updown: return dy < 0 ? -1 : 1
+            default: return b.width < 1 ? -1 : 1
+            }
+        }
 
-        if centred && sized && abs(s.roll) > 2 && abs(s.roll) < 20 {
+        // Matched: say so and keep saying so, unless you clearly move away.
+        if let since = alignedSince {
+            let away = max(off(.sideways), off(.updown), off(.size))
+            if away < 3 {
+                if Date().timeIntervalSince(since) > 6 { stop() }
+                return
+            }
+            alignedSince = nil
             phase = .guiding
-            hint = LF("Straighten the phone (%d°)", Int(abs(s.roll).rounded()))
-            icon = "level"
-        } else if centred && sized {
+        }
+        // Current instruction done (or overshot)? Something new only starts when it is clearly off.
+        if let st = step, off(st) < 1 || (way(st) != direction && off(st) < 2.2) { step = nil }
+        if step == nil {
+            let order: [Step] = [.sideways, .updown, .size, .tilt]
+            step = order.filter { off($0) > 1.6 }.max { off($0) < off($1) }
+            if let st = step { direction = way(st) }
+        } else if let st = step { direction = way(st) }
+
+        guard let st = step else {
+            alignedSince = Date()
             phase = .aligned
+            box = CGRect(x: 0.02, y: 0.02, width: 0.96, height: 0.96)
+            zoom = nil
             hint = L("That's it — shoot")
             icon = "checkmark.circle.fill"
-            if was != .aligned { UINotificationFeedbackGenerator().notificationOccurred(.success) }
-        } else if !centred {
-            phase = .guiding
-            if abs(dx) >= abs(dy) {
-                hint = dx > 0 ? L("Move right") : L("Move left")
-                icon = dx > 0 ? "arrow.right" : "arrow.left"
-            } else {
-                hint = dy > 0 ? L("Move down") : L("Move up")
-                icon = dy > 0 ? "arrow.down" : "arrow.up"
-            }
-        } else if size > 1 {
-            phase = .guiding
-            hint = L("Step back a little")
-            icon = "arrow.down.right.and.arrow.up.left"
-        } else {
-            phase = .guiding
-            hint = L("Get closer or zoom in")
-            icon = "arrow.up.left.and.arrow.down.right"
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+            return
+        }
+        box = Self.toScreen(b, angle: s.angle)
+        zoom = st == .size && b.width < 0.9 ? s.zoom / b.width : nil
+        switch st {
+        case .sideways:
+            hint = direction > 0 ? L("Move right") : L("Move left")
+            icon = direction > 0 ? "arrow.right" : "arrow.left"
+        case .updown:
+            hint = direction > 0 ? L("Move down") : L("Move up")
+            icon = direction > 0 ? "arrow.down" : "arrow.up"
+        case .size:
+            hint = direction > 0 ? L("Step back a little") : L("Get closer or zoom in")
+            icon = direction > 0 ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right"
+        case .tilt:
+            hint = L("Straighten the phone")
+            icon = "level"
         }
     }
 
@@ -264,7 +303,8 @@ enum FramingAnalyzer {
         var facing: CGFloat = 0 // -1 looks left … +1 looks right
     }
 
-    static func analyse(_ cg: CGImage) -> (plan: FramingPlan?, score: Int?, scene: SceneInfo) {
+    /// `alreadyGood`: nothing found that is clearly better than the current framing.
+    static func analyse(_ cg: CGImage) -> (plan: FramingPlan?, alreadyGood: Bool) {
         let handler = VNImageRequestHandler(cgImage: cg, options: [:])
         let faces = VNDetectFaceLandmarksRequest()
         let people = VNDetectHumanRectanglesRequest()
@@ -272,16 +312,13 @@ enum FramingAnalyzer {
         let animals = VNRecognizeAnimalsRequest()
         let objects = VNGenerateObjectnessBasedSaliencyImageRequest()
         let attention = VNGenerateAttentionBasedSaliencyImageRequest()
-        let classify = VNClassifyImageRequest()
         // One failing request must not take the others down.
-        for r in [faces, people, animals, objects, attention, classify] as [VNRequest] { try? handler.perform([r]) }
+        for r in [faces, people, animals, objects, attention] as [VNRequest] { try? handler.perform([r]) }
 
-        let scene = SceneLooks.info(classify.results ?? [], hasFace: !(faces.results ?? []).isEmpty, image: cg)
         let quality = aesthetics(cg)
-        let score = quality.map { Int(((min(max($0, -1), 1) + 1) * 50).rounded()) }
 
         guard let subject = findSubject(faces.results ?? [], people.results ?? [], animals.results ?? [],
-                                        objects.results?.first, attention.results?.first) else { return (nil, score, scene) }
+                                        objects.results?.first, attention.results?.first) else { return (nil, false) }
 
         let now = CGRect(x: 0, y: 0, width: 1, height: 1)
         var options: [(crop: CGRect, value: Double)] = [(now, value(now, subject))]
@@ -317,8 +354,12 @@ enum FramingAnalyzer {
                 final[i].value += 0.5 * Double(q)
             }
         }
-        let best = final.max { $0.value < $1.value }?.crop ?? now
-        return (FramingPlan(subject: subject.rect, crop: best), score, scene)
+        guard let best = final.max(by: { $0.value < $1.value }) else { return (nil, false) }
+        let current = final.first { $0.crop == now }?.value ?? options[0].value
+        let shift = max(abs(best.crop.midX - 0.5), abs(best.crop.midY - 0.5))
+        // Only bother you when it really makes a difference.
+        if best.value - current < 0.2 || (shift < 0.07 && best.crop.width > 0.8) { return (nil, true) }
+        return (FramingPlan(subject: subject.rect, crop: best.crop), false)
     }
 
     /// Composition value of a framing.

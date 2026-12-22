@@ -43,17 +43,19 @@ struct FilmPreview: UIViewRepresentable {
         func draw(in view: MTKView) {
             // Follows the camera's own frame rate: nothing new, nothing to draw.
             let serial = camera.frameSerial
-            guard serial != lastSerial else { return }
+            let changingLens = camera.lens.isActive && !camera.dualLive
+            guard serial != lastSerial || changingLens else { return }
             // 4K recording needs the graphics chip more: the viewfinder takes every other frame.
             if camera.isRecording && camera.video4K && serial > lastSerial && serial - lastSerial < 2 { return }
             guard let ciContext, let queue,
-                  let frame = camera.latestFrame,
+                  let latest = camera.latestFrame,
                   let drawable = view.currentDrawable,
                   let buffer = queue.makeCommandBuffer() else { return }
 
             let target = view.drawableSize
             guard target.width > 0, target.height > 0 else { return }
 
+            let frame = changingLens ? camera.lens.image(latest: latest) : latest
             // Aspect-fill: scale first, so the filters run at screen resolution.
             let e = frame.extent
             let s = max(target.width / e.width, target.height / e.height)

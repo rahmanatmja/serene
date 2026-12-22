@@ -51,6 +51,10 @@ final class PhotoCaptureProcessor: NSObject, AVCapturePhotoCaptureDelegate {
     private var dualInset: CIImage?
     private var dualAngle: CGFloat = 90
     private let holdForDouble: Bool
+    /// The picture itself is taken (its processing continues in the background).
+    var onCaptured: (() -> Void)?
+    /// The camera has handed over everything for this photo.
+    var onDelivered: (() -> Void)?
 
     private var processedData: Data?
     private var rawData: Data?
@@ -68,6 +72,11 @@ final class PhotoCaptureProcessor: NSObject, AVCapturePhotoCaptureDelegate {
         self.context = context
         self.queue = queue
         self.completion = completion
+    }
+
+    func photoOutput(_ output: AVCapturePhotoOutput, didCapturePhotoFor resolvedSettings: AVCaptureResolvedPhotoSettings) {
+        onCaptured?()
+        onCaptured = nil
     }
 
     func photoOutput(_ output: AVCapturePhotoOutput, didFinishProcessingPhoto photo: AVCapturePhoto, error: Error?) {
@@ -91,6 +100,8 @@ final class PhotoCaptureProcessor: NSObject, AVCapturePhotoCaptureDelegate {
 
     func photoOutput(_ output: AVCapturePhotoOutput, didFinishCaptureFor resolvedSettings: AVCaptureResolvedPhotoSettings,
                      error: Error?) {
+        onDelivered?()
+        onDelivered = nil
         if let e = error ?? captureError, processedData == nil && rawData == nil {
             completion(.failure(e)); return
         }
