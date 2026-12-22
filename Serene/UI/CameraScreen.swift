@@ -15,6 +15,7 @@ enum ManualControl: String, CaseIterable, Identifiable {
 struct CameraScreen: View {
     @StateObject private var camera = CameraModel()
     @StateObject private var level = LevelMonitor()
+    @StateObject private var coach = FramingCoach()
     @AppStorage("showGrid") private var showGrid = false
     @AppStorage("showLevel") private var showLevel = false
 
@@ -137,6 +138,10 @@ struct CameraScreen: View {
             if phase == .active && !showGallery && importing == nil { camera.start() }
             else if phase == .background { camera.stop() }
         }
+        .onChange(of: camera.captureMode) { _, _ in coach.stop() }
+        .onChange(of: camera.position) { _, _ in coach.stop() }
+        .onChange(of: camera.dualLive) { _, _ in coach.stop() }
+        .onChange(of: camera.dualSwapped) { _, _ in coach.stop() }
         .onChange(of: pickerItem) { _, item in
             guard let item else { return }
             let uti = item.supportedContentTypes.first?.identifier ?? "public.jpeg"
@@ -149,9 +154,9 @@ struct CameraScreen: View {
         }
         .sheet(isPresented: $showLooks) {
             LookDrawer(camera: camera)
-                .presentationDetents([.height(236)])
+                .presentationDetents([.height(276)])
                 .presentationDragIndicator(.visible)
-                .presentationBackgroundInteraction(.enabled(upThrough: .height(236)))
+                .presentationBackgroundInteraction(.enabled(upThrough: .height(276)))
                 .presentationBackground(.ultraThinMaterial)
                 .preferredColorScheme(.dark)
         }
@@ -207,6 +212,7 @@ struct CameraScreen: View {
                         onTap: { p, s in
                             if showLooks { showLooks = false; return }
                             if tray != nil { withAnimation(.easeOut(duration: 0.2)) { tray = nil }; return }
+                            if camera.dualLive && dualInsetRect(in: s).contains(p) { camera.flipCamera(); return }
                             focus(at: p, in: s, lock: false)
                         },
                         onLongPress: { p, s in focus(at: p, in: s, lock: true) },
@@ -309,12 +315,22 @@ struct CameraScreen: View {
                         .allowsHitTesting(false)
                 }
 
+                if coach.phase != .off {
+                    CoachOverlay(coach: coach, camera: camera, area: frame ?? CGRect(origin: .zero, size: size))
+                        .padding(.top, topInset - 12)
+                }
                 topBar.padding(.top, topInset - 12)
                 bottomPills.padding(.bottom, bottomInset - 14)
 
                 Color.black.opacity(flash ? 0.85 : 0).allowsHitTesting(false)
             }
         }
+    }
+
+    /// Dual: where the small picture is drawn (tap it to swap the cameras).
+    private func dualInsetRect(in size: CGSize) -> CGRect {
+        let w = size.width * DualComposer.widthShare, m = size.width * DualComposer.marginShare
+        return CGRect(x: m, y: m, width: w, height: w * 4 / 3)
     }
 
     /// The crop frame (ratio / full-screen shape + digital zoom), in Frame zoom style.
@@ -330,7 +346,9 @@ struct CameraScreen: View {
     private var topBar: some View {
         VStack {
             HStack(alignment: .top) {
+                // Dual: this corner belongs to the small picture.
                 VStack(alignment: .leading, spacing: 5) {
+                    if camera.dualLive { EmptyView() } else {
                     if camera.aeafLocked { badge(L("AE/AF LOCK")) }
                     if let roll = rolls.active, camera.captureMode == .photo {
                         badge("🎞 \(roll.shots.count)/\(roll.size)")
@@ -348,6 +366,7 @@ struct CameraScreen: View {
                         HistogramView(bins: camera.histogram)
                             .frame(width: 96, height: 44)
                     }
+                    }
                 }
                 Spacer()
                 if camera.isRecording {
@@ -361,6 +380,20 @@ struct CameraScreen: View {
                     .foregroundStyle(.white)
                 }
                 Spacer()
+                Button {
+                    UISelectionFeedbackGenerator().selectionChanged()
+                    coach.toggle(camera)
+                } label: {
+                    Image(systemName: "wand.and.stars")
+                        .font(.system(size: 15, weight: .bold))
+                        .foregroundStyle(coach.phase == .off ? Color.white : .black)
+                        .frame(width: 44, height: 34)
+                        .background(Capsule().fill(coach.phase == .off ? Color.black.opacity(0.55) : .yellow))
+                        .overlay(Capsule().stroke(.white.opacity(0.25), lineWidth: 0.5))
+                        .shadow(color: .black.opacity(0.5), radius: 4)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel(L("Help me frame"))
                 Button {
                     withAnimation(.easeOut(duration: 0.18)) { showQuick.toggle() }
                 } label: {
@@ -445,7 +478,7 @@ struct CameraScreen: View {
 
     /// 35mm-equivalent name for a zoom: 13 / 24 / 35 / 50 / 77 on the back camera.
     private func focalLabel(_ z: CGFloat) -> String {
-        if camera.position == .front { return "\(Int((23 * z).rounded()))" }
+        if camera.mainIsFront { return "\(Int((23 * z).rounded()))" }
         if abs(z - 0.5) < 0.03 { return "13" }
         if abs(z - 3) < 0.05 { return "77" }
         return "\(Int((24 * z).rounded()))"
@@ -454,7 +487,7 @@ struct CameraScreen: View {
     /// Focal stops offered in the tray: the lenses plus 35 and 50 (digital).
     private var focalStops: [(z: CGFloat, mult: String?)] {
         let lenses = camera.lensPresets
-        if camera.position == .front { return lenses.map { ($0, nil) } }
+        if camera.mainIsFront { return lenses.map { ($0, nil) } }
         var out: [(CGFloat, String?)] = []
         if lenses.contains(where: { abs($0 - 0.5) < 0.01 }) { out.append((0.5, ".5x")) }
         out.append((1, "1x"))
@@ -678,7 +711,7 @@ struct CameraScreen: View {
         let dw = frameAspect * s, dh = s
         let px = (p.x + (dw - size.width) / 2) / dw
         let py = (p.y + (dh - size.height) / 2) / dh
-        return camera.position == .front ? CGPoint(x: py, y: px) : CGPoint(x: py, y: 1 - px)
+        return camera.mainIsFront ? CGPoint(x: py, y: px) : CGPoint(x: py, y: 1 - px)
     }
 
     private func scheduleFocusHide() {
@@ -814,6 +847,7 @@ struct CameraScreen: View {
             }
             .onTapGesture {
                 guard !camera.isRecording else { return }
+                coach.stop()
                 camera.stop()
                 showGallery = true
             }
@@ -866,6 +900,7 @@ struct CameraScreen: View {
     private func shutterDown() {
         guard pressStart == nil else { return }
         pressStart = Date()
+        ShutterFeedback.shared.prepare()
         guard camera.captureMode == .photo, camera.timerSeconds == 0, camera.countdown == 0,
               !camera.doubleExposure else { return }
         let work = DispatchWorkItem {
@@ -888,10 +923,14 @@ struct CameraScreen: View {
     }
 
     private func shoot() {
-        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        // Photos vibrate and click at the moment they are taken (ShutterFeedback).
+        if camera.captureMode == .video || camera.timerSeconds > 0 {
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        }
         let willCaptureNow = camera.captureMode == .photo && camera.countdown == 0 && camera.timerSeconds == 0
             && camera.burstShots == 0
         camera.shutter()
+        if camera.captureMode == .photo && coach.phase != .off { coach.stop() }
         if willCaptureNow {
             flash = true
             withAnimation(.easeOut(duration: 0.25)) { flash = false }
@@ -903,6 +942,7 @@ struct CameraScreen: View {
 struct LookDrawer: View {
     @ObservedObject var camera: CameraModel
     @State private var adjust = false
+    @State private var suited: [FilmLook] = []
 
     var body: some View {
         VStack(spacing: 10) {
@@ -918,6 +958,14 @@ struct LookDrawer: View {
                             showPortrait: camera.portraitMode,
                             onCreatedLook: { camera.select($0) })
             } else {
+                HStack(spacing: 8) {
+                    if !suited.isEmpty {
+                        Label(L("Suits this"), systemImage: "wand.and.stars")
+                            .font(.system(size: 11, weight: .medium)).foregroundStyle(.white.opacity(0.7))
+                        LookChips(looks: suited, selected: camera.look.id) { camera.select($0) }
+                    }
+                }
+                .frame(height: 30)
                 LookPicker(selectedID: camera.look.id, activePresetID: camera.activePresetID,
                            onSelect: { camera.select($0) }, onSelectPreset: { camera.apply($0) },
                            referenceSource: { camera.latestFrame })
@@ -926,6 +974,9 @@ struct LookDrawer: View {
         }
         .padding(.top, 20)
         .foregroundStyle(.white)
+        .onAppear {
+            if let f = camera.latestFrame { SceneLooks.suggest(for: f) { suited = $0 } }
+        }
     }
 }
 
@@ -996,6 +1047,7 @@ struct FirstRunTips: View {
     private let tips: [(String, String)] = [
         ("hand.draw", "Swipe left or right on the viewfinder to change the look"),
         ("camera.aperture", "Tap the number (24) to switch lens: 13, 24, 35, 50, 77"),
+        ("wand.and.stars", "Tap the wand for help with framing"),
         ("ellipsis.circle", "Tap ••• for ratio, borders, date stamp and modes"),
         ("hand.tap", "Tap to focus, hold to lock, drag up or down for brightness"),
     ]

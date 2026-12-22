@@ -73,9 +73,12 @@ final class FilmRecorder {
         adaptor.append(buffer, withPresentationTime: time)
     }
 
-    func appendAudio(_ sample: CMSampleBuffer) {
-        guard started, !finished, let audioInput, audioInput.isReadyForMoreMediaData else { return }
+    /// False when the writer isn't ready yet (try the same sample again later).
+    func appendAudio(_ sample: CMSampleBuffer) -> Bool {
+        guard let audioInput else { return true }
+        guard started, !finished, audioInput.isReadyForMoreMediaData else { return false }
         audioInput.append(sample)
+        return true
     }
 
     func finish(_ done: @escaping (URL?) -> Void) {

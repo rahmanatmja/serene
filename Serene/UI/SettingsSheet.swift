@@ -1,6 +1,8 @@
 import SwiftUI
 
 struct SettingsSheet: View {
+    @AppStorage(ShutterFeedback.soundKey) private var shutterSound = ShutterSound.slr.rawValue
+    @AppStorage(ShutterFeedback.hapticKey) private var shutterHaptic = true
     @AppStorage("saveLocation") private var saveLocation = true
     @ObservedObject var camera: CameraModel
     @Environment(\.dismiss) private var dismiss
@@ -57,6 +59,20 @@ struct SettingsSheet: View {
                 }
 
                 Section {
+                    Picker(L("Shutter sound"), selection: $shutterSound) {
+                        ForEach(ShutterSound.allCases) { Text($0.label).tag($0.rawValue) }
+                    }
+                    .onChange(of: shutterSound) { _, v in
+                        if let s = ShutterSound(rawValue: v) { ShutterFeedback.shared.preview(s) }
+                    }
+                    Toggle(L("Shutter vibration"), isOn: $shutterHaptic)
+                } header: {
+                    Text(L("Shutter"))
+                } footer: {
+                    Text(L("Follows the ring/silent switch. Some countries don't allow the iPhone's own shutter sound to be turned off."))
+                }
+
+                Section {
                     Toggle(L("Cinematic (24 fps, 2.39:1 in landscape)"), isOn: $camera.cinematic)
                     Toggle("4K", isOn: $camera.video4K)
                     Picker(L("Frame rate"), selection: $camera.videoFPS) {
@@ -68,7 +84,7 @@ struct SettingsSheet: View {
                 } header: {
                     Text(L("Video"))
                 } footer: {
-                    Text(L("4K applies the look to every frame live, which is heavy: if the video stutters, use 1080p."))
+                    Text(L("4K applies the look to every frame live, which is heavy: if the video stutters, use 1080p.\n\nStabilisation is at its strongest while recording, so the video can be a little tighter than the viewfinder."))
                 }
 
                 Section {

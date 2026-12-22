@@ -283,8 +283,8 @@ struct ModeSheet: View {
                     row("person.and.background.dotted", L("Portrait"), L("Blurs the background behind people."),
                         on: camera.portraitMode) { camera.portraitMode.toggle() }
                 }
-                if camera.position == .back {
-                    row("person.crop.rectangle.stack", L("Dual"), L("Back camera, then your face in the corner."),
+                if camera.position == .back || camera.dualMode {
+                    row("person.crop.rectangle.stack", L("Dual"), L("Back and front camera together. Tap the small picture to swap."),
                         on: camera.dualMode) { camera.dualMode.toggle() }
                 }
                 row("film", L("Film roll"),

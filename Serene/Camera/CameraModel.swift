@@ -1,5 +1,6 @@
 import AVFoundation
 import CoreMotion
+import SwiftUI
 import Photos
 import CoreImage
 import UIKit
@@ -103,13 +104,31 @@ final class CameraModel: NSObject, ObservableObject {
         }
     }
     @Published private(set) var livePhotoSupported = false
-    /// Dual: back photo, then the front camera right after, combined (like BeReal).
+    /// Dual: back and front camera together, both live in the viewfinder.
+    /// Phones that can't run both at once take the back photo first, then the front one.
     @Published var dualMode = false {
-        didSet { if !dualMode { dualBackData = nil } }
+        didSet {
+            guard dualMode != oldValue else { return }
+            dualBackData = nil
+            if dualMode {
+                if nightMode { nightMode = false }
+                if doubleExposure { doubleExposure = false }
+            }
+            let on = dualMode
+            sessionQueue.async { if on { self.enterDual() } else { self.exitDual() } }
+        }
     }
+    /// Both cameras are running right now.
+    @Published private(set) var dualLive = false
+    /// Dual: the front camera is the big picture and the back one the small picture.
+    @Published private(set) var dualSwapped = false
+    /// The big picture in the viewfinder comes from the front camera.
+    var mainIsFront: Bool { dualLive ? dualSwapped : position == .front }
     private var dualBackData: Data?
     /// Night mode: several frames merged into one cleaner photo.
-    @Published var nightMode = false
+    @Published var nightMode = false {
+        didSet { if nightMode && dualMode { dualMode = false } }
+    }
     @Published private(set) var nightProgress: Int = 0   // frames left while capturing (0 = idle)
     /// Portrait mode: depth / person matte saved with the photo, background blurred.
     @Published var portraitMode: Bool = UserDefaults.standard.bool(forKey: "portraitMode") {
@@ -245,7 +264,9 @@ final class CameraModel: NSObject, ObservableObject {
     @Published private(set) var position: AVCaptureDevice.Position = .back
     /// Double exposure: the next two shots are blended into one photo.
     @Published var doubleExposure = false {
-        didSet { if !doubleExposure { clearDoubleExposure() } }
+        didSet {
+            if !doubleExposure { clearDoubleExposure() } else if dualMode { dualMode = false }
+        }
     }
     /// 48MP photos on the main camera.
     @Published var highRes: Bool = UserDefaults.standard.bool(forKey: "highRes") {
@@ -291,7 +312,13 @@ final class CameraModel: NSObject, ObservableObject {
     private let videoQueue = DispatchQueue(label: "serene.video", qos: .userInteractive)
     private let processQueue = DispatchQueue(label: "serene.process", qos: .userInitiated)
     private let videoOutput = AVCaptureVideoDataOutput()
+    /// Second video output, only for recording: strongly stabilised (which delays its frames),
+    /// while `videoOutput` keeps the viewfinder immediate.
+    private let recordOutput = AVCaptureVideoDataOutput()
     private let photoOutput = AVCapturePhotoOutput()
+    // Dual camera — sessionQueue only.
+    private var dual: DualCamera?
+    private var dualOn = false
     private let audioOutput = AVCaptureAudioDataOutput()
     private var audioInput: AVCaptureDeviceInput?
     private var device: AVCaptureDevice?
@@ -311,7 +338,9 @@ final class CameraModel: NSObject, ObservableObject {
     private var firstExposureData: Data?
     private let motion = CMMotionManager()
     /// Rotation for photos/videos from how the phone is held (90 = portrait).
-    private var captureAngle: CGFloat = 90
+    private(set) var captureAngle: CGFloat = 90
+    /// How far the phone is tilted from level, in degrees (for the framing helper).
+    private(set) var rollDegrees: Double = 0
     private var recordAngle: CGFloat = 90
     private var recordUnmirror = false
 
@@ -327,17 +356,36 @@ final class CameraModel: NSObject, ObservableObject {
     private var totalZoom: CGFloat = 1
     private var pinchStartZoom: CGFloat = 1
     private var pinching = false
+    private var rampTarget: CGFloat = 0
+
+    /// How the lens moves to a new zoom.
+    private enum ZoomMove {
+        case jump      // immediately
+        case glide     // tapped a lens: one smooth move
+        case follow    // pinching: stays right behind the fingers
+    }
 
     // Recording state — touched only on videoQueue.
     private var wantsRecording = false
     private var recorder: FilmRecorder?
     private var recordFrame = 0
+    private var recordStart = CMTime.zero
+    private var recordEnd: CMTime?
+    private var recordLookID: String?
+    /// Sound waits here until the (delayed) stabilised picture catches up.
+    private var pendingAudio: [CMSampleBuffer] = []
     private let videoContext = CIContext(options: [.cacheIntermediates: false])
     private var recordTimer: Timer?
 
     // MARK: Thread-safe hand-off to the preview renderer
     private let lock = NSLock()
     private var _latestFrame: CIImage?
+    private var _frameSerial = 0
+    private var _recordOutputOn = false
+    private var _dualOn = false
+    private var _dualSwapped = false
+    private var _dualBack: CIImage?
+    private var _dualFront: CIImage?
     private var _renderLook: FilmLook = CameraModel.savedLook()
     private var _renderSettings: FilmSettings = CameraModel.savedLook().defaults
     private var _effectSeed = Int.random(in: 0..<1000)
@@ -353,7 +401,18 @@ final class CameraModel: NSObject, ObservableObject {
 
     var latestFrame: CIImage? {
         lock.lock(); defer { lock.unlock() }
+        if _dualOn { return _dualSwapped ? _dualFront : _dualBack }
         return _latestFrame
+    }
+    /// Counts camera frames, so the viewfinder only redraws for a new one.
+    var frameSerial: Int {
+        lock.lock(); defer { lock.unlock() }
+        return _frameSerial
+    }
+    /// Dual: the small picture.
+    var dualInset: CIImage? {
+        lock.lock(); defer { lock.unlock() }
+        return _dualOn ? (_dualSwapped ? _dualBack : _dualFront) : nil
     }
     var renderState: (FilmLook, FilmSettings) {
         lock.lock(); defer { lock.unlock() }
@@ -401,7 +460,9 @@ final class CameraModel: NSObject, ObservableObject {
         if motion.isDeviceMotionActive { motion.stopDeviceMotionUpdates() }
         cancelCountdown()
         sessionQueue.async {
+            self.videoQueue.sync { self.finishRecording() }
             if self.session.isRunning { self.session.stopRunning() }
+            self.dual?.stop()
         }
     }
 
@@ -417,7 +478,11 @@ final class CameraModel: NSObject, ObservableObject {
                 self.setupOutputs()
                 self.setupLenses()
             }
-            if self.configured && !self.session.isRunning { self.session.startRunning() }
+            if self.dualOn {
+                _ = self.dual?.start()
+            } else if self.configured && !self.session.isRunning {
+                self.session.startRunning()
+            }
         }
     }
 
@@ -428,6 +493,9 @@ final class CameraModel: NSObject, ObservableObject {
         videoOutput.alwaysDiscardsLateVideoFrames = true
         videoOutput.setSampleBufferDelegate(self, queue: videoQueue)
         if session.canAddOutput(videoOutput) { session.addOutput(videoOutput) }
+        recordOutput.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA]
+        recordOutput.alwaysDiscardsLateVideoFrames = true
+        recordOutput.setSampleBufferDelegate(self, queue: videoQueue)
         if session.canAddOutput(photoOutput) {
             session.addOutput(photoOutput)
             photoOutput.maxPhotoQualityPrioritization = .quality
@@ -457,7 +525,8 @@ final class CameraModel: NSObject, ObservableObject {
                     newStops = [Stop(mult: 1, device: d, factor: 1)]
                 }
             }
-        } else if nativeLensesOnly {
+        } else if nativeLensesOnly && captureMode == .photo {
+            // Photos only: in video, separate cameras would mean a cut every time the lens changes.
             let physical: [(AVCaptureDevice.DeviceType, CGFloat)] = [
                 (.builtInUltraWideCamera, 0.5), (.builtInWideAngleCamera, 1), (.builtInTelephotoCamera, 3),
             ]
@@ -536,6 +605,7 @@ final class CameraModel: NSObject, ObservableObject {
         // The preview is always a mirror; the saved photo follows the "Mirror front camera" option.
         let pairs: [(AVCaptureConnection?, Bool)] = [
             (videoOutput.connection(with: .video), front),
+            (recordOutput.connection(with: .video), front),
             (photoOutput.connection(with: .video), front && mirrorFront),
         ]
         for (connection, mirror) in pairs {
@@ -549,6 +619,16 @@ final class CameraModel: NSObject, ObservableObject {
         if let c = videoOutput.connection(with: .video), c.isVideoStabilizationSupported {
             c.preferredVideoStabilizationMode = (captureMode == .video && stabilization) ? .standard : .off
         }
+        if let c = recordOutput.connection(with: .video), c.isVideoStabilizationSupported, let d = device {
+            c.preferredVideoStabilizationMode = stabilization ? Self.bestStabilization(d.activeFormat) : .off
+        }
+    }
+
+    /// Strongest stabilisation the format offers.
+    private static func bestStabilization(_ f: AVCaptureDevice.Format) -> AVCaptureVideoStabilizationMode {
+        for m in [AVCaptureVideoStabilizationMode.cinematicExtended, .cinematic, .standard]
+        where f.isVideoStabilizationModeSupported(m) { return m }
+        return .off
     }
 
     private func configureRAW() {
@@ -562,7 +642,8 @@ final class CameraModel: NSObject, ObservableObject {
         guard d.isVirtualDevice, d.primaryConstituentDeviceSwitchingBehavior != .unsupported else { return }
         do {
             try d.lockForConfiguration()
-            if macroEnabled {
+            // Video: the lens only changes when you zoom, never by itself in the middle of a shot.
+            if macroEnabled && captureMode == .photo {
                 d.setPrimaryConstituentDeviceSwitchingBehavior(.auto, restrictedSwitchingBehaviorConditions: [])
             } else {
                 d.setPrimaryConstituentDeviceSwitchingBehavior(.restricted, restrictedSwitchingBehaviorConditions: [.videoZoomChanged])
@@ -574,6 +655,12 @@ final class CameraModel: NSObject, ObservableObject {
     // MARK: Front / back
     func flipCamera() {
         guard !isRecording else { return }
+        if dualLive {
+            let swapped = !dualSwapped
+            dualSwapped = swapped
+            sessionQueue.async { self.focusDual(onFront: swapped) }
+            return
+        }
         position = position == .back ? .front : .back
         sessionQueue.async { if self.configured { self.setupLenses() } }
     }
@@ -588,7 +675,7 @@ final class CameraModel: NSObject, ObservableObject {
 
     /// Lens button: jump to a preset zoom.
     func setZoom(_ z: CGFloat) {
-        sessionQueue.async { self.applyTotalZoom(z) }
+        sessionQueue.async { self.applyTotalZoom(z, move: .glide) }
     }
 
     /// Tap on the focal pill: next lens / preset.
@@ -597,15 +684,23 @@ final class CameraModel: NSObject, ObservableObject {
             let list = self.presets
             guard !list.isEmpty else { return }
             let next = list.first { $0 > self.totalZoom + 0.05 } ?? list[0]
-            self.applyTotalZoom(next)
+            self.applyTotalZoom(next, move: .glide)
         }
     }
 
     /// Pinch: continuous zoom up to the maximum.
     func pinch(scale: CGFloat, began: Bool) {
         sessionQueue.async {
-            if began { self.pinchStartZoom = self.totalZoom; self.pinching = true }
-            self.applyTotalZoom(self.pinchStartZoom * scale)
+            if began {
+                self.pinchStartZoom = self.totalZoom
+                // Grabbed in the middle of a glide: carry on from where the lens is.
+                if let d = self.device, d.isRampingVideoZoom, d.isVirtualDevice,
+                   self.zoomStyle == .full || self.captureMode == .video {
+                    self.pinchStartZoom = d.videoZoomFactor / self.oneXFactor
+                }
+                self.pinching = true
+            }
+            self.applyTotalZoom(self.pinchStartZoom * scale, move: .follow)
             DispatchQueue.main.async { self.isZooming = true }
         }
     }
@@ -628,11 +723,13 @@ final class CameraModel: NSObject, ObservableObject {
     /// Applies a total zoom (relative to 1x). Runs on sessionQueue.
     /// Frame style (photo): the device rests on the nearest lens at or below the zoom,
     /// and the rest becomes a crop shown as a frame. Full style / video: the device zooms.
-    private func applyTotalZoom(_ requested: CGFloat) {
+    private func applyTotalZoom(_ requested: CGFloat, move: ZoomMove = .jump) {
         guard !stops.isEmpty else { return }
         let minZ = stops.first!.mult
         var z = min(max(requested, minZ), maxTotalZoom)
-        let frameStyle = zoomStyle == .frame && captureMode == .photo
+        let frameStyle = zoomStyle == .frame && captureMode == .photo && !dualOn
+        let animate = move == .glide     // the frame itself always follows the fingers directly
+        var move = move
 
         // Which lens: native lenses don't switch while pinching (switching swaps cameras).
         var stop = stops.last(where: { $0.mult <= z + 0.001 }) ?? stops[0]
@@ -644,8 +741,11 @@ final class CameraModel: NSObject, ObservableObject {
             session.beginConfiguration()
             attach(stop.device)
             session.commitConfiguration()
+            move = .jump
         }
         guard let device else { return }
+        // Frame style: the lens itself only moves when it changes to another one.
+        if frameStyle && move == .follow { move = .glide }
 
         var deviceZoom: CGFloat
         var crop: CGFloat = 1
@@ -660,13 +760,142 @@ final class CameraModel: NSObject, ObservableObject {
         deviceZoom = min(max(deviceZoom, device.minAvailableVideoZoomFactor), device.maxAvailableVideoZoomFactor)
         do {
             try device.lockForConfiguration()
-            device.videoZoomFactor = deviceZoom
+            moveLens(device, to: deviceZoom, move)
             device.unlockForConfiguration()
         } catch {}
         totalZoom = z
         DispatchQueue.main.async {
             self.zoomDisplay = z
-            self.cropFactor = crop
+            withAnimation(animate ? .easeInOut(duration: 0.3) : nil) { self.cropFactor = crop }
+        }
+    }
+
+    /// The camera's own zoom ramp: moves a little every frame instead of jumping. Device must be locked.
+    private func moveLens(_ d: AVCaptureDevice, to target: CGFloat, _ move: ZoomMove) {
+        let octaves = abs(log2(target / max(d.videoZoomFactor, 0.01)))
+        if d.isRampingVideoZoom && abs(rampTarget - target) < 0.002 { return }
+        rampTarget = target
+        guard move != .jump, octaves > 0.004 else { d.videoZoomFactor = target; return }
+        let seconds: CGFloat
+        switch move {
+        case .follow: seconds = 0.09
+        default: seconds = captureMode == .video ? 0.5 + 0.25 * octaves : 0.3
+        }
+        d.ramp(toVideoZoomFactor: target, withRate: Float(max(octaves / seconds, 0.4)))
+    }
+
+    // MARK: Dual (both cameras live). sessionQueue.
+    private func enterDual() {
+        guard configured, !dualOn, captureMode == .photo, DualCamera.isSupported else { return }
+        session.stopRunning()
+        let d = dual ?? DualCamera()
+        d.onFrame = { [weak self] isFront, image in
+            guard let self else { return }
+            self.lock.lock()
+            if isFront { self._dualFront = image } else { self._dualBack = image }
+            if isFront == self._dualSwapped { self._frameSerial &+= 1 }
+            self.lock.unlock()
+        }
+        guard d.configure(), d.start(), d.back != nil else {
+            d.stop()
+            session.startRunning()
+            DispatchQueue.main.async { self.toast = L("Both cameras can't run together here: back first, then front") }
+            return
+        }
+        if dual == nil {
+            NotificationCenter.default.addObserver(forName: .AVCaptureSessionRuntimeError, object: d.session,
+                                                   queue: .main) { [weak self] _ in
+                self?.dualMode = false
+                self?.toast = L("Dual stopped: the phone is too busy or too hot")
+            }
+        }
+        dual = d
+        dualOn = true
+        lock.lock(); _dualOn = true; _dualSwapped = false; lock.unlock()
+        DispatchQueue.main.async {
+            self.position = .back
+            self.dualSwapped = false
+            self.dualLive = true
+            self.lensPresets = [1]
+        }
+        focusDual(onFront: false)
+    }
+
+    /// Focus, exposure and zoom act on the big picture.
+    private func focusDual(onFront: Bool) {
+        guard dualOn, let d = onFront ? dual?.front : dual?.back else { return }
+        lock.lock(); _dualSwapped = onFront; lock.unlock()
+        device = d
+        stops = [Stop(mult: 1, device: d, factor: 1)]
+        oneXFactor = 1
+        applyTotalZoom(1)
+        readManualRanges(d)
+        let flash = d.hasFlash
+        DispatchQueue.main.async {
+            self.flashSupported = flash
+            self.aeafLocked = false
+            self.exposureBias = 0
+        }
+    }
+
+    private func exitDual() {
+        guard dualOn else { return }
+        dual?.stop()
+        dualOn = false
+        lock.lock(); _dualOn = false; _dualBack = nil; _dualFront = nil; lock.unlock()
+        device = currentInput?.device
+        setupLenses()
+        configurePhotoDimensions()
+        if let d = device { readManualRanges(d) }
+        session.startRunning()
+        let flash = device?.hasFlash ?? false
+        DispatchQueue.main.async { self.dualLive = false; self.dualSwapped = false; self.flashSupported = flash }
+    }
+
+    private func captureDual(recipe: FilmRecipe) {
+        let swapped = dualSwapped, mirror = mirrorFront, held = captureAngle
+        let photoAngle = outputAngle(front: swapped)
+        let flash = flashMode
+        let inRoll = RollStore.shared.active != nil
+        let small = dualInset
+        let fail = { DispatchQueue.main.async { self.isCapturing = false; self.toast = L("The photo could not be taken") } }
+        sessionQueue.async {
+            guard self.dualOn, let dual = self.dual, var inset = small else { fail(); return }
+            // The small picture is the frame that was on screen when the shutter was pressed.
+            inset = Self.turned(RecipeRenderer.normalized(inset), heldAt: held)
+            if !swapped && !mirror {
+                inset = RecipeRenderer.normalized(inset.transformed(by: CGAffineTransform(scaleX: -1, y: 1)))
+            }
+            guard let cg = self.processingContext.createCGImage(inset, from: inset.extent) else { fail(); return }
+            let processor = PhotoCaptureProcessor(
+                recipe: recipe, mode: .bake, context: self.processingContext, queue: self.processQueue
+            ) { [weak self] result in
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    self.isCapturing = false
+                    switch result {
+                    case .success(.saved(let thumb)): self.lastThumbnail = thumb
+                    case .success(.rolled(let n, let size)): self.rollShot(n, size)
+                    case .success: break
+                    case .failure(let e): self.toast = e.localizedDescription
+                    }
+                }
+            }
+            processor.toRoll = inRoll
+            dual.capture(front: swapped, angle: photoAngle, mirrored: swapped && mirror, flash: flash) { data in
+                guard let data else { fail(); return }
+                processor.processDual(main: data, inset: CIImage(cgImage: cg), heldAt: held)
+            }
+        }
+    }
+
+    /// Upright version of a portrait camera frame for a phone held sideways.
+    static func turned(_ img: CIImage, heldAt angle: CGFloat) -> CIImage {
+        switch angle {
+        case 0: return RecipeRenderer.normalized(img.oriented(.left))
+        case 180: return RecipeRenderer.normalized(img.oriented(.right))
+        case 270: return RecipeRenderer.normalized(img.oriented(.down))
+        default: return img
         }
     }
 
@@ -831,14 +1060,15 @@ final class CameraModel: NSObject, ObservableObject {
     // MARK: Photo / Video mode
     func setCaptureMode(_ mode: CaptureMode) {
         guard !isRecording, mode != captureMode else { return }
+        if dualMode { dualMode = false }
         captureMode = mode
         cancelCountdown()
         if mode == .video && AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined {
             AVCaptureDevice.requestAccess(for: .audio) { _ in
-                self.sessionQueue.async { self.applyCaptureMode(mode) }
+                self.sessionQueue.async { self.switchMode(mode) }
             }
         } else {
-            sessionQueue.async { self.applyCaptureMode(mode) }
+            sessionQueue.async { self.switchMode(mode) }
         }
     }
 
@@ -855,7 +1085,8 @@ final class CameraModel: NSObject, ObservableObject {
     }
 
     private func applyCaptureMode(_ mode: CaptureMode) {
-        guard configured else { return }
+        guard configured, !dualOn else { return }
+        videoQueue.sync { self.finishRecording() }
         session.beginConfiguration()
         if mode == .video {
             if session.canSetSessionPreset(.high) { session.sessionPreset = .high }
@@ -868,7 +1099,11 @@ final class CameraModel: NSObject, ObservableObject {
             if !session.outputs.contains(audioOutput), session.canAddOutput(audioOutput) {
                 session.addOutput(audioOutput)
             }
+            if !session.outputs.contains(recordOutput), session.canAddOutput(recordOutput) {
+                session.addOutput(recordOutput)
+            }
         } else {
+            if session.outputs.contains(recordOutput) { session.removeOutput(recordOutput) }
             if let a = audioInput { session.removeInput(a); audioInput = nil }
             if session.outputs.contains(audioOutput) { session.removeOutput(audioOutput) }
             if session.canSetSessionPreset(.photo) { session.sessionPreset = .photo }
@@ -878,12 +1113,21 @@ final class CameraModel: NSObject, ObservableObject {
             if mode == .video { applyVideoFormat(d) } else { resetFrameRate(d) }
             applySwitchingBehavior(d)
         }
+        let separate = mode == .video && session.outputs.contains(recordOutput)
+        lock.lock(); _recordOutputOn = separate; lock.unlock()
         fixConnections()
         configureRAW()
         configurePhotoDimensions()
         configureLive()
         configureDepth()
         applyTotalZoom(totalZoom)
+    }
+
+    /// Mode change; also swaps between separate lenses (photo) and the seamless multi-camera (video).
+    private func switchMode(_ mode: CaptureMode) {
+        if mode == .photo { applyCaptureMode(mode) }
+        if nativeLensesOnly && configured && currentInput?.device.position == .back { setupLenses() }
+        else if mode == .video { applyCaptureMode(mode) }
     }
 
     /// Picks a camera format with the wanted resolution and frame rate (1080p/4K, 24/30/60).
@@ -897,8 +1141,15 @@ final class CameraModel: NSObject, ObservableObject {
             return dims.width == size.0 && dims.height == size.1 && ok420 &&
                 f.videoSupportedFrameRateRanges.contains { $0.minFrameRate <= fps && fps <= $0.maxFrameRate }
         }
-        var format = d.formats.first { matches($0, target) }
-        if format == nil && video4K { format = d.formats.first { matches($0, (1920, 1080)) } }
+        // Of the formats that fit, take the one with the strongest stabilisation (then the widest view).
+        func best(_ size: (Int32, Int32)) -> AVCaptureDevice.Format? {
+            d.formats.filter { matches($0, size) }.max {
+                (Self.bestStabilization($0).rawValue, $0.videoFieldOfView)
+                    < (Self.bestStabilization($1).rawValue, $1.videoFieldOfView)
+            }
+        }
+        var format = best(target)
+        if format == nil && video4K { format = best((1920, 1080)) }
         guard (try? d.lockForConfiguration()) != nil else { return }
         if let format {
             d.activeFormat = format
@@ -925,6 +1176,8 @@ final class CameraModel: NSObject, ObservableObject {
         motion.startDeviceMotionUpdates(to: .main) { [weak self] data, _ in
             guard let self, let g = data?.gravity else { return }
             var angle = self.captureAngle
+            let tilt = atan2(g.x, -g.y) * 180 / .pi
+            self.rollDegrees = tilt - (tilt / 90).rounded() * 90
             if abs(g.x) > 0.7 && abs(g.x) > abs(g.y) {
                 angle = g.x < 0 ? 0 : 180           // top of phone pointing left : right
             } else if abs(g.y) > 0.6 {
@@ -938,8 +1191,10 @@ final class CameraModel: NSObject, ObservableObject {
     }
 
     /// Rotation to apply for the current device and orientation.
-    private func outputAngle() -> CGFloat {
-        guard position == .front, isLandscape else { return captureAngle }
+    private func outputAngle() -> CGFloat { outputAngle(front: position == .front) }
+
+    private func outputAngle(front: Bool) -> CGFloat {
+        guard front, isLandscape else { return captureAngle }
         return captureAngle == 0 ? 180 : 0   // the front camera is mirrored
     }
 
@@ -948,12 +1203,18 @@ final class CameraModel: NSObject, ObservableObject {
         guard captureMode == .video, !isRecording, configured else { return }
         isRecording = true
         recordingSeconds = 0
-        let angle = outputAngle()
         let unmirror = position == .front && !mirrorFront
+        // A mirrored picture turns the same way as the screen; only the un-mirrored one turns the other way.
+        let angle = unmirror ? outputAngle() : captureAngle
+        let now = captureTime(), lookID = look.id
         recordTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             self?.recordingSeconds += 1
         }
         videoQueue.async {
+            self.finishRecording()      // a previous clip still waiting for its last frames
+            self.recordStart = now
+            self.recordEnd = nil
+            self.recordLookID = lookID
             self.recordFrame = 0
             self.recordAngle = angle
             self.recordUnmirror = unmirror
@@ -966,25 +1227,43 @@ final class CameraModel: NSObject, ObservableObject {
         isRecording = false
         recordTimer?.invalidate()
         recordTimer = nil
-        let videoLookID = look.id
+        let now = captureTime()
         videoQueue.async {
-            self.wantsRecording = false
-            guard let rec = self.recorder else { return }
-            self.recorder = nil
-            rec.finish { url in
-                guard let url else {
-                    DispatchQueue.main.async { self.toast = L("Recording could not be saved") }
-                    return
-                }
-                PhotoLibrary.shared.saveVideo(url, lookID: videoLookID) { result in
-                    DispatchQueue.main.async {
-                        switch result {
-                        case .success:
-                            self.toast = L("Video saved to the Serene album")
-                            self.refreshThumbnail()
-                        case .failure(let e):
-                            self.toast = e.localizedDescription
-                        }
+            guard self.wantsRecording else { return }
+            // Stabilised frames arrive late: keep going until the picture reaches this moment.
+            self.recordEnd = now
+            let started = self.recordStart
+            self.videoQueue.asyncAfter(deadline: .now() + 2.5) {
+                if self.wantsRecording && self.recordStart == started { self.finishRecording() }
+            }
+        }
+    }
+
+    private func captureTime() -> CMTime {
+        CMClockGetTime(session.synchronizationClock ?? CMClockGetHostTimeClock())
+    }
+
+    /// Closes the file and saves it. videoQueue; does nothing when not recording.
+    private func finishRecording() {
+        guard wantsRecording else { return }
+        wantsRecording = false
+        pendingAudio.removeAll()
+        let lookID = recordLookID
+        guard let rec = recorder else { return }
+        recorder = nil
+        rec.finish { url in
+            guard let url else {
+                DispatchQueue.main.async { self.toast = L("Recording could not be saved") }
+                return
+            }
+            PhotoLibrary.shared.saveVideo(url, lookID: lookID) { result in
+                DispatchQueue.main.async {
+                    switch result {
+                    case .success:
+                        self.toast = L("Video saved to the Serene album")
+                        self.refreshThumbnail()
+                    case .failure(let e):
+                        self.toast = e.localizedDescription
                     }
                 }
             }
@@ -1016,7 +1295,7 @@ final class CameraModel: NSObject, ObservableObject {
 
     /// One shot, or a burst of `burstShots`.
     private func fire() {
-        if burstShots > 0 && !doubleExposure { startBurst(limit: burstShots) } else { capture() }
+        if burstShots > 0 && !doubleExposure && !dualLive { startBurst(limit: burstShots) } else { capture() }
     }
 
     func cancelCountdown() {
@@ -1027,7 +1306,7 @@ final class CameraModel: NSObject, ObservableObject {
 
     // MARK: Burst (hold the shutter)
     func startBurst(limit: Int = 30) {
-        guard captureMode == .photo, !isBursting, !doubleExposure else { return }
+        guard captureMode == .photo, !isBursting, !doubleExposure, !dualLive else { return }
         isBursting = true
         burstCount = 0
         burstLimit = limit
@@ -1149,7 +1428,7 @@ final class CameraModel: NSObject, ObservableObject {
 
     /// 12MP (default) or the largest size the camera offers (48MP on the main lens).
     private func configurePhotoDimensions() {
-        guard let d = device else { return }
+        guard !dualOn, let d = device else { return }
         let dims = d.activeFormat.supportedMaxPhotoDimensions
         guard !dims.isEmpty else { return }
         let target: CMVideoDimensions
@@ -1190,6 +1469,7 @@ final class CameraModel: NSObject, ObservableObject {
             stopBurst()
         } else {
             toast = "\(n) / \(size)"
+            ShutterFeedback.shared.wind()
         }
     }
 
@@ -1242,6 +1522,7 @@ final class CameraModel: NSObject, ObservableObject {
                     ? AVCapturePhotoSettings(format: [AVVideoCodecKey: AVVideoCodecType.hevc]) : AVCapturePhotoSettings()
                 st.photoQualityPrioritization = .balanced
                 st.flashMode = .off
+                ShutterFeedback.silenceSystemSound(st, on: self.photoOutput)
                 if let d = self.device?.activeFormat.supportedMaxPhotoDimensions.min(by: {
                     Int($0.width) * Int($0.height) < Int($1.width) * Int($1.height) }) {
                     st.maxPhotoDimensions = d
@@ -1265,7 +1546,7 @@ final class CameraModel: NSObject, ObservableObject {
         var aspect: Double? = fullLayout ? screenAspect : (ratio == .r3x4 ? nil : ratio.value)
         if landscape, let a = aspect { aspect = 1 / a }
         var shotSettings = settings
-        if portraitMode && depthSupported && !burst {
+        if portraitMode && depthSupported && !burst && !dualLive {
             if shotSettings.portraitBlur < 0.01 { shotSettings.portraitBlur = 0.6 }
         } else {
             shotSettings.portraitBlur = 0
@@ -1278,6 +1559,11 @@ final class CameraModel: NSObject, ObservableObject {
                                 border: border,
                                 borderText: borderInfo && border != nil ? borderCaption : nil)
         newEffectSeed()
+        ShutterFeedback.shared.fire(quiet: burst)
+        if dualLive {
+            captureDual(recipe: recipe)
+            return
+        }
         let mode = saveMode
         let wantRAW = proRAW && position == .back && !burst && !doubleExposure
         let flash = burst ? AVCaptureDevice.FlashMode.off : flashMode
@@ -1317,6 +1603,7 @@ final class CameraModel: NSObject, ObservableObject {
                 photoSettings.maxPhotoDimensions = self.photoOutput.maxPhotoDimensions
             }
             if self.photoOutput.supportedFlashModes.contains(flash) { photoSettings.flashMode = flash }
+            ShutterFeedback.silenceSystemSound(photoSettings, on: self.photoOutput)
             if self.photoOutput.isDepthDataDeliveryEnabled && !burst && photoSettings.rawPhotoPixelFormatType == 0 {
                 photoSettings.isDepthDataDeliveryEnabled = true
                 photoSettings.embedsDepthDataInPhoto = true
@@ -1377,17 +1664,25 @@ final class CameraModel: NSObject, ObservableObject {
 extension CameraModel: AVCaptureVideoDataOutputSampleBufferDelegate, AVCaptureAudioDataOutputSampleBufferDelegate {
     func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
         if output === audioOutput {
-            recorder?.appendAudio(sampleBuffer)
+            guard wantsRecording else { return }
+            let t = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
+            if t >= recordStart && (recordEnd.map { t < $0 } ?? true) { pendingAudio.append(sampleBuffer) }
             return
         }
         guard let buffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
         let image = CIImage(cvPixelBuffer: buffer)
         lock.lock()
-        _latestFrame = image
+        let separate = _recordOutputOn
+        if output === videoOutput {
+            _latestFrame = image
+            _frameSerial &+= 1
+        }
         lock.unlock()
 
-        guard wantsRecording else { return }
+        guard wantsRecording, separate == (output === recordOutput) else { return }
         let time = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
+        guard time >= recordStart else { return }
+        if let end = recordEnd, time >= end { finishRecording(); return }
 
         // Frames arrive portrait (90°). Rotate to how the phone was held when recording started.
         var frame = RecipeRenderer.normalized(image)
@@ -1428,6 +1723,9 @@ extension CameraModel: AVCaptureVideoDataOutputSampleBufferDelegate, AVCaptureAu
         let filtered = FilmPipeline.apply(frame, look: look, settings: settings,
                                           grainSeed: CGFloat(recordFrame % 211) * 37, effectSeed: effectSeed)
         recorder?.appendVideo(filtered, at: time)
+        // Sound up to this picture.
+        while let a = pendingAudio.first, CMSampleBufferGetPresentationTimeStamp(a) <= time,
+              recorder?.appendAudio(a) == true { pendingAudio.removeFirst() }
     }
 }
 

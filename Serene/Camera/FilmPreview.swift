@@ -13,7 +13,7 @@ struct FilmPreview: UIViewRepresentable {
         let view = MTKView(frame: .zero, device: device)
         view.framebufferOnly = false
         view.colorPixelFormat = .bgra8Unorm
-        view.preferredFramesPerSecond = 30
+        view.preferredFramesPerSecond = 60
         view.clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
         view.isOpaque = true
         view.delegate = context.coordinator
@@ -28,6 +28,7 @@ struct FilmPreview: UIViewRepresentable {
         private var ciContext: CIContext?
         private var queue: MTLCommandQueue?
         private var frameNumber = 0
+        private var lastSerial = -1
         private let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
 
         init(camera: CameraModel) { self.camera = camera }
@@ -40,6 +41,11 @@ struct FilmPreview: UIViewRepresentable {
         func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
 
         func draw(in view: MTKView) {
+            // Follows the camera's own frame rate: nothing new, nothing to draw.
+            let serial = camera.frameSerial
+            guard serial != lastSerial else { return }
+            // 4K recording needs the graphics chip more: the viewfinder takes every other frame.
+            if camera.isRecording && camera.video4K && serial > lastSerial && serial - lastSerial < 2 { return }
             guard let ciContext, let queue,
                   let frame = camera.latestFrame,
                   let drawable = view.currentDrawable,
@@ -57,6 +63,8 @@ struct FilmPreview: UIViewRepresentable {
                 y: (target.height - img.extent.height) / 2 - img.extent.minY))
             img = img.cropped(to: CGRect(origin: .zero, size: target))
 
+            if let inset = camera.dualInset { img = DualComposer.compose(back: img, front: inset) }
+            lastSerial = serial
             frameNumber &+= 1
             let (look, settings) = camera.renderState
             img = FilmPipeline.apply(img, look: look, settings: settings,

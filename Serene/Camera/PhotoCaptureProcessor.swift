@@ -47,6 +47,9 @@ final class PhotoCaptureProcessor: NSObject, AVCapturePhotoCaptureDelegate {
     var toRoll = false
     /// Dual: the back photo; this capture (front camera) is placed on it as a small picture.
     var dualBack: Data?
+    /// Dual (both cameras live): the small picture, and how the phone was held.
+    private var dualInset: CIImage?
+    private var dualAngle: CGFloat = 90
     private let holdForDouble: Bool
 
     private var processedData: Data?
@@ -103,6 +106,14 @@ final class PhotoCaptureProcessor: NSObject, AVCapturePhotoCaptureDelegate {
         queue.async { self.process() }
     }
 
+    /// Dual entry: the big picture's photo + the small picture.
+    func processDual(main: Data, inset: CIImage, heldAt angle: CGFloat) {
+        processedData = main
+        dualInset = inset
+        dualAngle = angle
+        queue.async { self.process() }
+    }
+
     private func process() {
         // Reference image: the processed photo, oriented upright.
         var processed: CIImage?
@@ -120,7 +131,9 @@ final class PhotoCaptureProcessor: NSObject, AVCapturePhotoCaptureDelegate {
         guard var base = image else { completion(.failure(CaptureError.renderFailed)); return }
 
         if let backData = dualBack, let back = CIImage(data: backData, options: [.applyOrientationProperty: true]) {
-            base = DualComposer.compose(back: back, front: base)
+            base = DualComposer.compose(back: framed(back), front: base)
+        } else if let inset = dualInset {
+            base = DualComposer.compose(back: framed(base), front: inset, heldAt: dualAngle)
         }
 
         // Camera-info border: real EXIF (focal, aperture, shutter, ISO) from this photo.
@@ -237,6 +250,16 @@ final class PhotoCaptureProcessor: NSObject, AVCapturePhotoCaptureDelegate {
         }
     }
 
+    /// Dual: cut the big picture to its final shape first, so the small one sits exactly as in the viewfinder.
+    private func framed(_ img: CIImage) -> CIImage {
+        var out = RecipeRenderer.normalized(img)
+        if let z = recipe.zoom { out = RecipeRenderer.zoomCrop(out, factor: z) }
+        if let a = recipe.aspect { out = RecipeRenderer.crop(out, aspect: a) }
+        recipe.zoom = nil
+        recipe.aspect = nil
+        return out
+    }
+
     private static func jpeg(_ cg: CGImage, properties: [String: Any]) -> Data? {
         let data = NSMutableData()
         guard let dest = CGImageDestinationCreateWithData(data, "public.jpeg" as CFString, 1, nil) else { return nil }
@@ -254,18 +277,25 @@ final class PhotoCaptureProcessor: NSObject, AVCapturePhotoCaptureDelegate {
     }
 }
 
-/// Back photo with the front-camera photo as a rounded inset in the top-left corner.
+/// Big picture with the other camera's picture as a rounded inset.
+/// Used by the viewfinder and the photo, so both look the same.
 enum DualComposer {
-    static func compose(back: CIImage, front: CIImage) -> CIImage {
+    static let widthShare: CGFloat = 0.3, marginShare: CGFloat = 0.035
+
+    /// `angle`: how the phone was held. The inset is in the top-left corner of the screen,
+    /// which is another corner of the photo when the phone is sideways.
+    static func compose(back: CIImage, front: CIImage, heldAt angle: CGFloat = 90) -> CIImage {
         let b = RecipeRenderer.normalized(back)
         let f = RecipeRenderer.normalized(front)
         let e = b.extent
-        let w = e.width * 0.3
-        let k = w / f.extent.width
-        let h = f.extent.height * k
-        let margin = e.width * 0.035
-        let radius = w * 0.1
-        let rect = CGRect(x: margin, y: e.height - margin - h, width: w, height: h)
+        let side = min(e.width, e.height)
+        let k = side * widthShare / min(f.extent.width, f.extent.height)
+        let w = f.extent.width * k, h = f.extent.height * k
+        let margin = side * marginShare
+        let right = angle == 180 || angle == 270, bottom = angle == 0 || angle == 270
+        let rect = CGRect(x: right ? e.width - margin - w : margin,
+                          y: bottom ? margin : e.height - margin - h, width: w, height: h)
+        let radius = side * widthShare * 0.12
         let inset = f.transformed(by: CGAffineTransform(scaleX: k, y: k))
             .transformed(by: CGAffineTransform(translationX: rect.minX, y: rect.minY))
 
@@ -274,9 +304,8 @@ enum DualComposer {
         maskF.radius = Float(radius)
         maskF.color = .white
         let ringF = CIFilter.roundedRectangleGenerator()
-        let ring = rect.insetBy(dx: -e.width * 0.005, dy: -e.width * 0.005)
-        ringF.extent = ring
-        ringF.radius = Float(radius * 1.1)
+        ringF.extent = rect.insetBy(dx: -side * 0.006, dy: -side * 0.006)
+        ringF.radius = Float(radius * 1.05)
         ringF.color = CIColor(red: 0, green: 0, blue: 0)
         guard let mask = maskF.outputImage, let border = ringF.outputImage else { return b }
         let withRing = border.composited(over: b)

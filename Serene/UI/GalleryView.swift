@@ -58,15 +58,20 @@ final class GalleryModel: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         let missing = all.filter { $0.asset.mediaType == .image && $0.asset.hasAdjustments && looks[$0.id] == nil }
         guard !missing.isEmpty else { return }
         backfilling = true
+        var found: [String: String] = [:]
         func next(_ i: Int) {
             guard i < missing.count else {
-                DispatchQueue.main.async { self.backfilling = false }
+                // Published once at the end, not per photo: every update redraws the grid.
+                DispatchQueue.main.async {
+                    self.backfilling = false
+                    if !found.isEmpty { self.looks.merge(found) { $1 } }
+                }
                 return
             }
             PhotoLibrary.shared.loadRecipe(missing[i].asset) { recipe in
                 if let r = recipe {
                     LookIndex.shared.set(r.lookID, for: missing[i].id)
-                    DispatchQueue.main.async { self.looks[missing[i].id] = r.lookID }
+                    found[missing[i].id] = r.lookID
                 }
                 next(i + 1)
             }
@@ -74,6 +79,7 @@ final class GalleryModel: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         next(0)
     }
 
+    private var lastStamp: [String] = []
     private var observing = false
 
     deinit { if observing { PHPhotoLibrary.shared().unregisterChangeObserver(self) } }
@@ -90,8 +96,15 @@ final class GalleryModel: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         }
         PhotoLibrary.shared.authorize { ok in
             let assets = ok ? PhotoLibrary.shared.albumAssets() : []
+            let stamp = assets.map { "\($0.localIdentifier)|\($0.modificationDate?.timeIntervalSince1970 ?? 0)|\($0.isFavorite)" }
             DispatchQueue.main.async {
                 self.denied = !ok
+                // Photos reports many changes that don't concern this album: leave the grid alone then.
+                if self.loaded && stamp == self.lastStamp {
+                    if self.looks != LookIndex.shared.all { self.looks = LookIndex.shared.all }
+                    return
+                }
+                self.lastStamp = stamp
                 self.all = assets.map(AssetItem.init)
                 self.looks = LookIndex.shared.all
                 self.backfillLooks()
@@ -164,6 +177,8 @@ struct GalleryView: View {
     @State private var showRolls = false
     @State private var showMap = false
     @State private var showImport = false
+    @State private var openedAtNewest = false
+    @State private var openedAt = Date()
     @State private var selected: Set<String> = []
     @State private var batchProgress: String?
 
@@ -182,25 +197,35 @@ struct GalleryView: View {
                     Text(L("No photos yet. Go take one!"))
                         .foregroundStyle(.secondary)
                 } else {
+                    GeometryReader { geo in
                     ScrollViewReader { proxy in
                     ScrollView {
-                        // One plain block per day (no sticky headers): the height is exact, so scrolling
-                        // reaches the end and the newest photos are never cut off.
+                        // Every day block gets its exact height, so nothing shifts while photos load
+                        // (guessed heights made the grid jump to the top on a tap).
+                        let side = max((geo.size.width - 4) / 3, 1)
                         VStack(alignment: .leading, spacing: 0) {
                             ForEach(model.days) { day in
+                                let rows = CGFloat((day.items.count + 2) / 3)
                                 dayHeader(day.title)
                                 LazyVGrid(columns: columns, spacing: 2) {
                                     ForEach(day.items) { item in
-                                        cell(item).id(item.id)
+                                        cell(item).frame(height: side)
                                     }
                                 }
+                                .frame(height: rows * side + (rows - 1) * 2, alignment: .top)
                             }
                             Color.clear.frame(height: 96).id("bottom")   // room for the floating camera button
                         }
                     }
-                    .onChange(of: model.items.count) { _, _ in scrollToNewest(proxy) }
-                    .onAppear { scrollToNewest(proxy) }
-                    .onChange(of: model.filter) { _, _ in proxy.scrollTo("bottom", anchor: .bottom) }
+                    // Only on opening and when the filter changes; never while you are looking around.
+                    .onChange(of: model.loaded) { _, on in if on { scrollToNewest(proxy) } }
+                    .onAppear { if !openedAtNewest && model.loaded { scrollToNewest(proxy) } }
+                    .onChange(of: model.filter) { _, _ in scrollToNewest(proxy) }
+                    // The shot you just took may finish saving right after the gallery opens.
+                    .onChange(of: model.all.count) { old, new in
+                        if new > old && Date().timeIntervalSince(openedAt) < 4 { scrollToNewest(proxy) }
+                    }
+                    }
                     }
                 }
             }
@@ -350,11 +375,8 @@ extension GalleryView {
 
     /// Newest photos are at the bottom: jump there once the grid has laid out.
     func scrollToNewest(_ proxy: ScrollViewProxy) {
-        for delay in [0.05, 0.25, 0.6] {
-            DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
-                proxy.scrollTo("bottom", anchor: .bottom)
-            }
-        }
+        openedAtNewest = true
+        DispatchQueue.main.async { proxy.scrollTo("bottom", anchor: .bottom) }
     }
 
     func dayHeader(_ title: String) -> some View {
