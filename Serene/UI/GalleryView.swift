@@ -177,12 +177,9 @@ struct GalleryView: View {
     @State private var showRolls = false
     @State private var showMap = false
     @State private var showImport = false
-    @State private var openedAtNewest = false
-    @State private var openedAt = Date()
     @State private var selected: Set<String> = []
     @State private var batchProgress: String?
 
-    private let columns = Array(repeating: GridItem(.flexible(), spacing: 2), count: 3)
 
     var body: some View {
         NavigationStack {
@@ -197,36 +194,7 @@ struct GalleryView: View {
                     Text(L("No photos yet. Go take one!"))
                         .foregroundStyle(.secondary)
                 } else {
-                    GeometryReader { geo in
-                    ScrollViewReader { proxy in
-                    ScrollView {
-                        // Every day block gets its exact height, so nothing shifts while photos load
-                        // (guessed heights made the grid jump to the top on a tap).
-                        let side = max((geo.size.width - 4) / 3, 1)
-                        VStack(alignment: .leading, spacing: 0) {
-                            ForEach(model.days) { day in
-                                let rows = CGFloat((day.items.count + 2) / 3)
-                                dayHeader(day.title)
-                                LazyVGrid(columns: columns, spacing: 2) {
-                                    ForEach(day.items) { item in
-                                        cell(item).frame(height: side)
-                                    }
-                                }
-                                .frame(height: rows * side + (rows - 1) * 2, alignment: .top)
-                            }
-                            Color.clear.frame(height: 96).id("bottom")   // room for the floating camera button
-                        }
-                    }
-                    // Only on opening and when the filter changes; never while you are looking around.
-                    .onChange(of: model.loaded) { _, on in if on { scrollToNewest(proxy) } }
-                    .onAppear { if !openedAtNewest && model.loaded { scrollToNewest(proxy) } }
-                    .onChange(of: model.filter) { _, _ in scrollToNewest(proxy) }
-                    // The shot you just took may finish saving right after the gallery opens.
-                    .onChange(of: model.all.count) { old, new in
-                        if new > old && Date().timeIntervalSince(openedAt) < 4 { scrollToNewest(proxy) }
-                    }
-                    }
-                    }
+                    GeometryReader { geo in grid(geo.safeAreaInsets) }
                 }
             }
             .safeAreaInset(edge: .top, spacing: 0) { floatingTop }
@@ -351,7 +319,10 @@ extension GalleryView {
         .foregroundStyle(.white)
         .padding(.horizontal, 16)
         .padding(.vertical, 6)
-        .background(LinearGradient(colors: [.black.opacity(0.7), .clear], startPoint: .top, endPoint: .bottom)
+        // Dark behind the clock, so a day title never shows through it.
+        .background(LinearGradient(stops: [.init(color: .black.opacity(0.95), location: 0),
+                                           .init(color: .black.opacity(0.85), location: 0.45),
+                                           .init(color: .clear, location: 1)], startPoint: .top, endPoint: .bottom)
             .ignoresSafeArea(edges: .top))
         .photosPicker(isPresented: $showImport, selection: $pickerItem, matching: .images, photoLibrary: .shared())
     }
@@ -373,82 +344,27 @@ extension GalleryView {
         }
     }
 
-    /// Newest photos are at the bottom: jump there once the grid has laid out.
-    func scrollToNewest(_ proxy: ScrollViewProxy) {
-        openedAtNewest = true
-        DispatchQueue.main.async { proxy.scrollTo("bottom", anchor: .bottom) }
+    func grid(_ safe: EdgeInsets) -> some View {
+        PhotoGrid(days: model.days, favorites: model.favorites, selecting: selecting, selected: selected,
+                  filter: model.filter,
+                  // Bottom: room for the floating camera button.
+                  insets: UIEdgeInsets(top: safe.top, left: 0, bottom: safe.bottom + (selecting ? 8 : 96), right: 0),
+                  onTap: tapped, onHold: held)
+            .ignoresSafeArea()
     }
 
-    func dayHeader(_ title: String) -> some View {
-        Text(title)
-            .font(.system(size: 15, weight: .semibold))
-            .foregroundStyle(.white)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 12).padding(.top, 18).padding(.bottom, 8)
+    private func tapped(_ item: AssetItem) {
+        if selecting {
+            if selected.contains(item.id) { selected.remove(item.id) } else { selected.insert(item.id) }
+        } else {
+            viewing = item
+        }
     }
 
-    /// One square in the grid.
-    @ViewBuilder
-    func cell(_ item: AssetItem) -> some View {
-        Color.white.opacity(0.06)
-            .aspectRatio(1, contentMode: .fit)
-            .overlay { AssetImage(asset: item.asset, size: CGSize(width: 360, height: 360), fill: true) }
-            .clipped()
-            .overlay(alignment: .topLeading) {
-                if item.asset.mediaSubtypes.contains(.photoLive) {
-                    Image(systemName: "livephoto")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .padding(5)
-                        .shadow(radius: 2)
-                }
-            }
-            .overlay(alignment: .bottomLeading) {
-                if model.isFavorite(item) {
-                    Image(systemName: "heart.fill")
-                        .font(.system(size: 10))
-                        .foregroundStyle(.white)
-                        .padding(5)
-                        .shadow(radius: 2)
-                }
-            }
-            .overlay(alignment: .bottomTrailing) {
-                if item.asset.mediaType == .video {
-                    HStack(spacing: 3) {
-                        Image(systemName: "play.fill").font(.system(size: 9))
-                        Text(duration(item.asset.duration)).font(.system(size: 10, weight: .semibold))
-                    }
-                    .foregroundStyle(.white)
-                    .padding(4)
-                    .shadow(radius: 2)
-                }
-            }
-            .overlay {
-                if selecting {
-                    ZStack(alignment: .topTrailing) {
-                        Color.black.opacity(selected.contains(item.id) ? 0.3 : 0)
-                        Image(systemName: selected.contains(item.id) ? "checkmark.circle.fill" : "circle")
-                            .font(.system(size: 20))
-                            .foregroundStyle(selected.contains(item.id) ? Color.yellow : .white)
-                            .shadow(radius: 2)
-                            .padding(6)
-                    }
-                }
-            }
-            .contentShape(Rectangle())
-            .onTapGesture {
-                if selecting {
-                    if selected.contains(item.id) { selected.remove(item.id) } else { selected.insert(item.id) }
-                } else {
-                    viewing = item
-                }
-            }
-            .onLongPressGesture(minimumDuration: 0.4) {
-                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                selecting = true
-                selected.insert(item.id)
-            }
-
+    private func held(_ item: AssetItem) {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        selecting = true
+        selected.insert(item.id)
     }
 
     private var selectedItems: [AssetItem] { model.all.filter { selected.contains($0.id) } }
@@ -794,7 +710,7 @@ struct PhotoViewer: View {
             }
         }
         .onAppear { selection = start.id }
-        .onChange(of: selection) { _, _ in loadRecipe(); playingLive = nil }
+        .onChange(of: selection) { _, _ in loadRecipe(); playingLive = nil; prepareNeighbours() }
         .onChange(of: liveItems.map(\.id)) { _, ids in
             if ids.isEmpty { dismiss() } else if !ids.contains(selection) { selection = ids.last ?? "" }
         }
@@ -808,6 +724,12 @@ struct PhotoViewer: View {
         .sheet(isPresented: Binding(get: { shareURL != nil }, set: { if !$0 { shareURL = nil } })) {
             if let shareURL { ShareSheet(items: [shareURL]) }
         }
+    }
+
+    private func prepareNeighbours() {
+        let list = liveItems
+        guard let i = list.firstIndex(where: { $0.id == selection }) else { return }
+        GalleryImages.prepare(list[max(0, i - 2)...min(list.count - 1, i + 2)].map(\.asset))
     }
 
     private func circleButton(_ icon: String, action: @escaping () -> Void) -> some View {
@@ -934,19 +856,25 @@ struct ZoomableAsset: View {
         .onChange(of: version) { _, _ in original = nil; load() }
     }
 
-    private func request(_ v: PHImageRequestOptionsVersion, _ done: @escaping (UIImage) -> Void) {
-        let o = PHImageRequestOptions()
-        o.deliveryMode = .opportunistic
-        o.isNetworkAccessAllowed = true
-        o.version = v
-        PHImageManager.default().requestImage(for: asset, targetSize: CGSize(width: 3000, height: 3000),
-                                              contentMode: .aspectFit, options: o) { img, _ in
-            if let img { done(img) }
+    private func request(_ v: PHImageRequestOptionsVersion, _ size: CGSize,
+                         _ done: @escaping (UIImage, _ final: Bool) -> Void) {
+        GalleryImages.manager.requestImage(for: asset, targetSize: size, contentMode: .aspectFit,
+                                           options: GalleryImages.options(v)) { img, info in
+            if let img { done(img, (info?[PHImageResultIsDegradedKey] as? Bool) != true) }
         }
     }
 
-    private func load() { request(.current) { image = $0 } }
-    private func loadOriginal() { request(.original) { original = $0 } }
+    /// Screen size first (usually loaded ahead), then the detail for zooming in.
+    private func load() {
+        request(.current, GalleryImages.screenSize) { small, final in
+            image = small
+            guard final else { return }
+            request(.current, CGSize(width: 3000, height: 3000)) { big, done in if done { image = big } }
+        }
+    }
+    private func loadOriginal() {
+        request(.original, CGSize(width: 3000, height: 3000)) { img, _ in original = img }
+    }
 }
 
 struct ZoomableImage: UIViewRepresentable {
