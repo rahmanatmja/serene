@@ -844,6 +844,11 @@ final class CameraModel: NSObject, ObservableObject {
         dualOn = false
         lock.lock(); _dualOn = false; _dualBack = nil; _dualFront = nil; lock.unlock()
         device = currentInput?.device
+        // Dual gave the cameras smaller formats; re-applying the preset brings back full photo resolution.
+        session.beginConfiguration()
+        session.sessionPreset = .high
+        session.commitConfiguration()
+        applyCaptureMode(.photo)
         setupLenses()
         configurePhotoDimensions()
         if let d = device { readManualRanges(d) }
