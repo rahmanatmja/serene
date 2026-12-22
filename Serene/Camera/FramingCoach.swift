@@ -330,7 +330,10 @@ enum FramingAnalyzer {
         // On a third, or cleanly in the middle.
         let rows: [CGFloat] = s.isPerson ? [1.0 / 3] : [1.0 / 3, 2.0 / 3]
         var third = CGFloat.greatestFiniteMagnitude
-        for x in [CGFloat(1.0 / 3), 2.0 / 3] { for y in rows { third = min(third, hypot(a.x - x, a.y - y)) } }
+        let columns: [CGFloat] = [1.0 / 3, 2.0 / 3]
+        for x in columns {
+            for y in rows { third = min(third, hypot(a.x - x, a.y - y)) }
+        }
         let middle = hypot(a.x - 0.5, a.y - (s.isPerson ? 0.38 : 0.5))
         let place = max(exp(-pow(Double(third) / 0.13, 2)), 0.8 * exp(-pow(Double(middle) / 0.10, 2)))
         // Neither lost in the frame nor squeezed.

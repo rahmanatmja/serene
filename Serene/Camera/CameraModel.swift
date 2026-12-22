@@ -383,7 +383,7 @@ final class CameraModel: NSObject, ObservableObject {
     private var _frameSerial = 0
     private var _recordOutputOn = false
     private var _dualOn = false
-    private var _dualSwapped = false
+    private var _dualFlip = false
     private var _dualBack: CIImage?
     private var _dualFront: CIImage?
     private var _renderLook: FilmLook = CameraModel.savedLook()
@@ -401,7 +401,7 @@ final class CameraModel: NSObject, ObservableObject {
 
     var latestFrame: CIImage? {
         lock.lock(); defer { lock.unlock() }
-        if _dualOn { return _dualSwapped ? _dualFront : _dualBack }
+        if _dualOn { return _dualFlip ? _dualFront : _dualBack }
         return _latestFrame
     }
     /// Counts camera frames, so the viewfinder only redraws for a new one.
@@ -412,7 +412,7 @@ final class CameraModel: NSObject, ObservableObject {
     /// Dual: the small picture.
     var dualInset: CIImage? {
         lock.lock(); defer { lock.unlock() }
-        return _dualOn ? (_dualSwapped ? _dualBack : _dualFront) : nil
+        return _dualOn ? (_dualFlip ? _dualBack : _dualFront) : nil
     }
     var renderState: (FilmLook, FilmSettings) {
         lock.lock(); defer { lock.unlock() }
@@ -793,7 +793,7 @@ final class CameraModel: NSObject, ObservableObject {
             guard let self else { return }
             self.lock.lock()
             if isFront { self._dualFront = image } else { self._dualBack = image }
-            if isFront == self._dualSwapped { self._frameSerial &+= 1 }
+            if isFront == self._dualFlip { self._frameSerial &+= 1 }
             self.lock.unlock()
         }
         guard d.configure(), d.start(), d.back != nil else {
@@ -811,7 +811,7 @@ final class CameraModel: NSObject, ObservableObject {
         }
         dual = d
         dualOn = true
-        lock.lock(); _dualOn = true; _dualSwapped = false; lock.unlock()
+        lock.lock(); _dualOn = true; _dualFlip = false; lock.unlock()
         DispatchQueue.main.async {
             self.position = .back
             self.dualSwapped = false
@@ -824,7 +824,7 @@ final class CameraModel: NSObject, ObservableObject {
     /// Focus, exposure and zoom act on the big picture.
     private func focusDual(onFront: Bool) {
         guard dualOn, let d = onFront ? dual?.front : dual?.back else { return }
-        lock.lock(); _dualSwapped = onFront; lock.unlock()
+        lock.lock(); _dualFlip = onFront; lock.unlock()
         device = d
         stops = [Stop(mult: 1, device: d, factor: 1)]
         oneXFactor = 1
