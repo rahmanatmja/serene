@@ -30,6 +30,7 @@ struct CameraScreen: View {
     @State private var showSettings = false
     @State private var showGallery = false
     @State private var showLooks = false
+    @State private var drawerHeight: CGFloat = 276
     @State private var showQuick = false
     @State private var showRoll = false
     @ObservedObject private var rolls = RollStore.shared
@@ -80,6 +81,16 @@ struct CameraScreen: View {
             let w = min(size.width - 24, room * a)
             l.card = CGRect(x: (size.width - w) / 2, y: (room - w / a) / 2, width: w, height: w / a)
         }
+        if showLooks {
+            // The whole picture stays visible above the drawer, whatever its height.
+            let room = max(size.height + safe.bottom - drawerHeight - 34 - 12, 80)
+            let a = l.card.width / max(l.card.height, 1)
+            let h = min(l.card.height, room, (size.width - 24) / a)
+            l.card = CGRect(x: (size.width - h * a) / 2, y: max((room - h) / 2, 0), width: h * a, height: h)
+            l.radius = 24
+            l.topInset = 0
+            return l
+        }
         l.covered = max(l.card.maxY - l.controlsTop, 0)
         return l
     }
@@ -96,6 +107,9 @@ struct CameraScreen: View {
                 .position(x: l.card.midX, y: l.card.midY)
                 .animation(.easeInOut(duration: 0.28), value: l.card)
             controls.padding(.bottom, l.below)
+                .opacity(showLooks ? 0 : 1)
+                .allowsHitTesting(!showLooks)
+                .animation(.easeOut(duration: 0.2), value: showLooks)
 
             if showQuick {
                 Color.black.opacity(0.001).ignoresSafeArea()
@@ -159,10 +173,10 @@ struct CameraScreen: View {
             }
         }
         .sheet(isPresented: $showLooks) {
-            LookDrawer(camera: camera)
-                .presentationDetents([.height(276)])
+            LookDrawer(camera: camera, height: $drawerHeight)
+                .presentationDetents([.height(drawerHeight)])
                 .presentationDragIndicator(.visible)
-                .presentationBackgroundInteraction(.enabled(upThrough: .height(276)))
+                .presentationBackgroundInteraction(.enabled)
                 .presentationBackground(.ultraThinMaterial)
                 .preferredColorScheme(.dark)
         }
@@ -227,6 +241,13 @@ struct CameraScreen: View {
                     CameraGestureLayer(
                         onTap: { p, s in
                             if showLooks { showLooks = false; return }
+                            if coach.phase != .off {
+                                let a = frame ?? CGRect(origin: .zero, size: s)
+                                if a.contains(p) {
+                                    UISelectionFeedbackGenerator().selectionChanged()
+                                    coach.pick(CGPoint(x: (p.x - a.minX) / a.width, y: (p.y - a.minY) / a.height))
+                                }
+                            }
                             if tray != nil { withAnimation(.easeOut(duration: 0.2)) { tray = nil }; return }
                             if camera.dualLive && camera.dualInset != nil && dualInsetRect(in: s).contains(p) { camera.flipCamera(); return }
                             focus(at: p, in: s, lock: false)
@@ -348,7 +369,7 @@ struct CameraScreen: View {
                         .padding(.top, topInset - 12)
                 }
                 topBar.padding(.top, topInset - 12)
-                bottomPills.padding(.bottom, bottomInset - 14)
+                if !showLooks { bottomPills.padding(.bottom, bottomInset - 14) }
 
                 Color.black.opacity(flash ? 0.85 : 0).allowsHitTesting(false)
             }
@@ -968,6 +989,8 @@ struct CameraScreen: View {
 /// Look + adjust drawer that slides up over the controls while the preview stays visible.
 struct LookDrawer: View {
     @ObservedObject var camera: CameraModel
+    /// Reported back, so the sheet is exactly as tall as what is in it.
+    @Binding var height: CGFloat
     @State private var adjust = false
     @State private var suited: [FilmLook] = []
 
@@ -997,13 +1020,25 @@ struct LookDrawer: View {
                            onSelect: { camera.select($0) }, onSelectPreset: { camera.apply($0) },
                            referenceSource: { camera.latestFrame })
             }
-            Spacer(minLength: 0)
         }
-        .padding(.top, 20)
+        .padding(.top, 22)
+        .padding(.bottom, 10)
+        .fixedSize(horizontal: false, vertical: true)
+        .background(GeometryReader { g in
+            Color.clear
+                .onAppear { fit(g.size.height) }
+                .onChange(of: g.size.height) { _, h in fit(h) }
+        })
+        .frame(maxHeight: .infinity, alignment: .top)
         .foregroundStyle(.white)
         .onAppear {
             if let f = camera.latestFrame { SceneLooks.suggest(for: f) { suited = $0 } }
         }
+    }
+
+    private func fit(_ h: CGFloat) {
+        guard h > 60, abs(h - height) > 0.5 else { return }
+        DispatchQueue.main.async { withAnimation(.easeInOut(duration: 0.25)) { height = h } }
     }
 }
 

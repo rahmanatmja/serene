@@ -9,7 +9,7 @@ struct FilmSettings: Codable, Equatable {
     var contrast: Double = 0        // -1...1
     var saturation: Double = 0      // -1...1
     var fade: Double = 0            // 0...1   lifted blacks
-    var grain: Double = 0.25        // 0...1
+    var grain: Double = 0           // 0...1
     var halation: Double = 0        // 0...1   red glow around highlights
     var vignette: Double = 0.25     // 0...1
     var lightLeak: Double = 0       // 0...1
@@ -124,33 +124,33 @@ struct FilmLook: Identifiable, Equatable, Hashable {
 
     static func pack(_ file: String, _ name: String) -> FilmLook {
         FilmLook(id: file, name: name, kind: .pack, lutName: file,
-                 defaults: FilmSettings(grain: 0.15, vignette: 0.15))
+                 defaults: FilmSettings(vignette: 0.15))
     }
 
     /// Serene's own film looks.
     static let builtIn: [FilmLook] = [
         FilmLook(id: "natural", name: "Natural", lutName: nil,
-                 defaults: FilmSettings(grain: 0, vignette: 0)),
+                 defaults: FilmSettings(vignette: 0)),
         FilmLook(id: "classic_chrome", name: "Chrome", lutName: "classic_chrome",
-                 defaults: FilmSettings(grain: 0.25, vignette: 0.2)),
+                 defaults: FilmSettings(vignette: 0.2)),
         FilmLook(id: "classic_neg", name: "Neg", lutName: "classic_neg",
-                 defaults: FilmSettings(grain: 0.3, vignette: 0.25)),
+                 defaults: FilmSettings(vignette: 0.25)),
         FilmLook(id: "nostalgic_neg", name: "Nostalgic", lutName: "nostalgic_neg",
-                 defaults: FilmSettings(grain: 0.3, halation: 0.15, vignette: 0.25)),
+                 defaults: FilmSettings(vignette: 0.25)),
         FilmLook(id: "eterna", name: "Eterna", lutName: "eterna",
-                 defaults: FilmSettings(grain: 0.3, halation: 0.15, vignette: 0.3, grainType: "16mm")),
+                 defaults: FilmSettings(vignette: 0.3, grainType: "16mm")),
         FilmLook(id: "velvia", name: "Velvia", lutName: "velvia",
-                 defaults: FilmSettings(grain: 0.15, vignette: 0.2, grainType: "fine")),
+                 defaults: FilmSettings(vignette: 0.2, grainType: "fine")),
         FilmLook(id: "portra_400", name: "Portra", lutName: "portra_400",
-                 defaults: FilmSettings(fade: 0.15, grain: 0.35, vignette: 0.2)),
+                 defaults: FilmSettings(fade: 0.15, vignette: 0.2)),
         FilmLook(id: "gold_200", name: "Gold", lutName: "gold_200",
-                 defaults: FilmSettings(fade: 0.1, grain: 0.35, vignette: 0.25, lightLeak: 0.15)),
+                 defaults: FilmSettings(fade: 0.1, vignette: 0.25, lightLeak: 0.15)),
         FilmLook(id: "cinestill_800t", name: "800T", lutName: "cinestill_800t",
-                 defaults: FilmSettings(grain: 0.4, halation: 0.5, vignette: 0.25, grainType: "push")),
+                 defaults: FilmSettings(vignette: 0.25, grainType: "push")),
         FilmLook(id: "ccd_2005", name: "CCD", lutName: "ccd_2005",
-                 defaults: FilmSettings(contrast: 0.1, grain: 0, vignette: 0.1)),
+                 defaults: FilmSettings(contrast: 0.1, vignette: 0.1)),
         FilmLook(id: "acros", name: "Acros", lutName: "acros",
-                 defaults: FilmSettings(grain: 0.45, vignette: 0.3, grainType: "push")),
+                 defaults: FilmSettings(vignette: 0.3, grainType: "push")),
     ]
 
     /// Curated pack from Rahman's own LUT folders (rough ones pre-smoothed).
@@ -183,6 +183,28 @@ struct FilmLook: Identifiable, Equatable, Hashable {
 
     static var natural: FilmLook { builtIn[0] }
     static var defaultLook: FilmLook { builtIn[1] }
+
+    /// Grain and halation used to be on by default. Remembered sliders that still hold such an old default
+    /// are switched off once; values you set yourself stay.
+    static func dropOldGrainDefaults() {
+        let d = UserDefaults.standard
+        guard !d.bool(forKey: "grainDefaultsOff"),
+              let data = d.data(forKey: "adjustByLook"),
+              var all = try? JSONDecoder().decode([String: FilmSettings].self, from: data) else {
+            d.set(true, forKey: "grainDefaultsOff"); return
+        }
+        let grain: [String: Double] = ["classic_chrome": 0.25, "classic_neg": 0.3, "nostalgic_neg": 0.3, "eterna": 0.3,
+                                       "velvia": 0.15, "portra_400": 0.35, "gold_200": 0.35, "cinestill_800t": 0.4, "acros": 0.45]
+        let halation: [String: Double] = ["nostalgic_neg": 0.15, "eterna": 0.15, "cinestill_800t": 0.5]
+        for (id, var v) in all {
+            let g = grain[id] ?? (id.hasPrefix("pack_") ? 0.15 : id.hasPrefix("user:") ? 0.2 : 0.25)
+            if abs(v.grain - g) < 0.001 { v.grain = 0 }
+            if let h = halation[id], abs(v.halation - h) < 0.001 { v.halation = 0 }
+            all[id] = v
+        }
+        if let out = try? JSONEncoder().encode(all) { d.set(out, forKey: "adjustByLook") }
+        d.set(true, forKey: "grainDefaultsOff")
+    }
 
     static func find(_ id: String) -> FilmLook { LookLibrary.shared.find(id) }
 }

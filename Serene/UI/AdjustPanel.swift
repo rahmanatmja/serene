@@ -143,8 +143,7 @@ struct AdjustPanel: View {
                 }
             }
         }
-        .frame(height: ["curve", "hsl", "split"].contains(selected) ? 214 : 84, alignment: .top)
-        .clipped()
+        // Exactly as tall as the open tool.
         .animation(.easeOut(duration: 0.15), value: selected)
         .alert(L("Save preset"), isPresented: $naming) {
             TextField(L("Preset name"), text: $presetName)

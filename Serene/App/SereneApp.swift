@@ -4,6 +4,8 @@ import SwiftUI
 struct SereneApp: App {
     @AppStorage("lang") private var lang = L10n.Lang.system.rawValue
 
+    init() { FilmLook.dropOldGrainDefaults() }
+
     var body: some Scene {
         WindowGroup {
             CameraScreen()

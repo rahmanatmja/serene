@@ -1,6 +1,8 @@
 import SwiftUI
 
 struct SettingsSheet: View {
+    @State private var exported: URL?
+    @State private var dataMessage: String?
     @AppStorage(ShutterFeedback.soundKey) private var shutterSound = ShutterSound.slr.rawValue
     @AppStorage(ShutterFeedback.hapticKey) private var shutterHaptic = true
     @AppStorage("saveLocation") private var saveLocation = true
@@ -98,6 +100,17 @@ struct SettingsSheet: View {
                 }
 
                 Section {
+                    Button(L("Save data to a file")) {
+                        if let u = DataTransfer.export() { exported = u } else { dataMessage = L("Could not create the file.") }
+                    }
+                    Button(L("Load data from a file")) { DataTransfer.shared.pick { dataMessage = $0 } }
+                } header: {
+                    Text(L("Move Serene"))
+                } footer: {
+                    Text(L("Settings, sliders, presets, your own LUTs and film rolls. For moving from LiveContainer to a normal installation. Your photos are in the Photos app and stay there."))
+                }
+
+                Section {
                     HStack {
                         Text(L("Version"))
                         Spacer()
@@ -106,6 +119,12 @@ struct SettingsSheet: View {
                     }
                 }
             }
+            .sheet(isPresented: Binding(get: { exported != nil }, set: { if !$0 { exported = nil } })) {
+                if let exported { ShareSheet(items: [exported]) }
+            }
+            .alert(L("Move Serene"), isPresented: Binding(get: { dataMessage != nil }, set: { if !$0 { dataMessage = nil } })) {
+                Button("OK", role: .cancel) {}
+            } message: { Text(dataMessage ?? "") }
             .navigationTitle(L("Settings"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

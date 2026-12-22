@@ -11,6 +11,8 @@ final class FramingCoach: ObservableObject {
     @Published private(set) var phase: Phase = .off
     /// Suggested framing inside the visible picture, 0…1 from its top-left corner.
     @Published private(set) var box: CGRect?
+    /// What it takes for the subject, on screen (shown so a wrong guess is visible).
+    @Published private(set) var subject: CGRect?
     @Published private(set) var hint = ""
     @Published private(set) var icon = "sparkles"
     /// Zoom that would make the suggested framing fill the picture.
@@ -29,6 +31,7 @@ final class FramingCoach: ObservableObject {
     private var step: Step?
     private var direction: CGFloat = 0
     private var steady: CGRect?
+    private var lastSubject: CGRect?
     private var alignedSince: Date?
 
     // Tracking — queue only.
@@ -59,6 +62,7 @@ final class FramingCoach: ObservableObject {
         timer = nil
         phase = .off
         box = nil
+        subject = nil
         zoom = nil
         step = nil
         steady = nil
@@ -66,7 +70,19 @@ final class FramingCoach: ObservableObject {
         hint = ""
     }
 
-    private func start(_ camera: CameraModel) {
+    /// Tapped an object: that one is the subject. `p` is 0…1 in the visible picture on screen.
+    func pick(_ p: CGPoint) {
+        guard phase != .off, let camera else { return }
+        timer?.invalidate()
+        step = nil
+        steady = nil
+        alignedSince = nil
+        box = nil
+        zoom = nil
+        start(camera, at: p)
+    }
+
+    private func start(_ camera: CameraModel, at tap: CGPoint? = nil) {
         self.camera = camera
         guard let s = sample() else { return }
         run += 1
@@ -79,7 +95,7 @@ final class FramingCoach: ObservableObject {
         busy = false
         queue.async {
             guard let cg = self.picture(s) else { DispatchQueue.main.async { if id == self.run { self.stop() } }; return }
-            let found = FramingAnalyzer.analyse(cg)
+            let found = FramingAnalyzer.analyse(cg, tap: tap.map { Self.toUpright($0, angle: s.angle) })
             self.plan = found.plan
             self.observation = found.plan.map { VNDetectedObjectObservation(boundingBox: Self.flip($0.subject)) }
             self.sequence = VNSequenceRequestHandler()
@@ -88,12 +104,16 @@ final class FramingCoach: ObservableObject {
             self.lastCrop = s.crop
             DispatchQueue.main.async {
                 guard id == self.run else { return }
-                if found.alreadyGood {
-                    self.finish(L("Looks good — shoot"), icon: "checkmark.circle.fill", good: true)
+                self.subject = found.subject.map { Self.toScreen($0, angle: s.angle) }
+                switch found.verdict {
+                case .good: self.finish(L("Framing is fine"), icon: "checkmark.circle.fill", good: true); return
+                case .nothingBetter:
+                    self.finish(L("Nothing clearly better from here. Try another angle, or tap your subject."), icon: "hand.tap")
                     return
+                default: break
                 }
                 guard found.plan != nil else {
-                    self.finish(L("No clear subject. Point at something and try again."), icon: "questionmark.circle")
+                    self.finish(L("No clear subject. Tap what the photo is about."), icon: "questionmark.circle")
                     return
                 }
                 self.phase = .guiding
@@ -113,7 +133,7 @@ final class FramingCoach: ObservableObject {
         phase = good ? .aligned : .guiding
         if good { UINotificationFeedbackGenerator().notificationOccurred(.success) }
         let id = run
-        DispatchQueue.main.asyncAfter(deadline: .now() + (good ? 2.5 : 4)) { if id == self.run { self.stop() } }
+        DispatchQueue.main.asyncAfter(deadline: .now() + (good ? 3 : 6)) { if id == self.run { self.stop() } }
     }
 
     private func sample() -> Sample? {
@@ -140,11 +160,15 @@ final class FramingCoach: ObservableObject {
         busy = true
         queue.async {
             let state = self.follow(s)
+            let subjectNow = self.smooth
             DispatchQueue.main.async {
+                self.lastSubject = subjectNow
                 self.busy = false
                 guard id == self.run else { return }
                 switch state {
-                case .some(let g): self.show(g, s)
+                case .some(let g):
+                    self.subject = self.smoothOnScreen(s)
+                    self.show(g, s)
                 case .none:
                     self.finish(L("Lost the subject. Tap the wand to look again."), icon: "arrow.clockwise")
                 }
@@ -259,6 +283,20 @@ final class FramingCoach: ObservableObject {
         }
     }
 
+    private func smoothOnScreen(_ s: Sample) -> CGRect? {
+        lastSubject.map { Self.toScreen($0, angle: s.angle) }
+    }
+
+    /// The reverse of `toScreen`, for one point.
+    private static func toUpright(_ p: CGPoint, angle: CGFloat) -> CGPoint {
+        switch angle {
+        case 0: return CGPoint(x: p.y, y: 1 - p.x)
+        case 180: return CGPoint(x: 1 - p.y, y: p.x)
+        case 270: return CGPoint(x: 1 - p.x, y: 1 - p.y)
+        default: return p
+        }
+    }
+
     /// Vision counts y from the bottom.
     static func flip(_ r: CGRect) -> CGRect { CGRect(x: r.minX, y: 1 - r.maxY, width: r.width, height: r.height) }
 
@@ -300,11 +338,14 @@ enum FramingAnalyzer {
         var keep: CGRect        // must not be cut
         var anchor: CGPoint     // the eye-catcher
         var isPerson: Bool
+        var cut = false         // runs out of the picture
         var facing: CGFloat = 0 // -1 looks left … +1 looks right
     }
 
-    /// `alreadyGood`: nothing found that is clearly better than the current framing.
-    static func analyse(_ cg: CGImage) -> (plan: FramingPlan?, alreadyGood: Bool) {
+    enum Verdict { case move, good, nothingBetter, noSubject }
+
+    /// `tap`: the point the user chose as subject, 0…1 from the top-left.
+    static func analyse(_ cg: CGImage, tap: CGPoint? = nil) -> (plan: FramingPlan?, verdict: Verdict, subject: CGRect?) {
         let handler = VNImageRequestHandler(cgImage: cg, options: [:])
         let faces = VNDetectFaceLandmarksRequest()
         let people = VNDetectHumanRectanglesRequest()
@@ -317,17 +358,22 @@ enum FramingAnalyzer {
 
         let quality = aesthetics(cg)
 
-        guard let subject = findSubject(faces.results ?? [], people.results ?? [], animals.results ?? [],
-                                        objects.results?.first, attention.results?.first) else { return (nil, false) }
+        guard let subject = findSubject(tap, instances(handler, at: tap), faces.results ?? [], people.results ?? [], animals.results ?? [],
+                                        objects.results?.first, attention.results?.first) else { return (nil, .noSubject, nil) }
 
         let now = CGRect(x: 0, y: 0, width: 1, height: 1)
         var options: [(crop: CGRect, value: Double)] = [(now, value(now, subject))]
         // Same size, slightly moved camera.
-        for dx in stride(from: -0.16, through: 0.16, by: 0.08) {
-            for dy in stride(from: -0.16, through: 0.16, by: 0.08) where abs(dx) + abs(dy) > 0.01 {
+        for dx in stride(from: -0.24, through: 0.24, by: 0.08) {
+            for dy in stride(from: -0.24, through: 0.24, by: 0.08) where abs(dx) + abs(dy) > 0.01 {
                 let r = now.offsetBy(dx: dx, dy: dy)
                 options.append((r, value(r, subject) - 0.12 - 0.5 * hypot(dx, dy)))
             }
+        }
+        // Subject too big or cut off on both sides: further back.
+        for size in [1.18, 1.38] {
+            let r = CGRect(x: subject.anchor.x - size / 2, y: subject.anchor.y - size / 2, width: size, height: size)
+            options.append((r, value(r, subject) - 0.2))
         }
         // Tighter framings inside the picture.
         for size in [0.86, 0.74, 0.64, 0.55] {
@@ -354,12 +400,15 @@ enum FramingAnalyzer {
                 final[i].value += 0.5 * Double(q)
             }
         }
-        guard let best = final.max(by: { $0.value < $1.value }) else { return (nil, false) }
+        guard let best = final.max(by: { $0.value < $1.value }) else { return (nil, .nothingBetter, subject.rect) }
         let current = final.first { $0.crop == now }?.value ?? options[0].value
         let shift = max(abs(best.crop.midX - 0.5), abs(best.crop.midY - 0.5))
         // Only bother you when it really makes a difference.
-        if best.value - current < 0.2 || (shift < 0.07 && best.crop.width > 0.8) { return (nil, true) }
-        return (FramingPlan(subject: subject.rect, crop: best.crop), false)
+        if best.value - current < 0.2 || (shift < 0.07 && abs(best.crop.width - 1) < 0.15) {
+            // "Fine" has to be earned: subject whole and well placed. Otherwise be honest about it.
+            return (nil, !subject.cut && options[0].value > 0.95 ? .good : .nothingBetter, subject.rect)
+        }
+        return (FramingPlan(subject: subject.rect, crop: best.crop), .move, subject.rect)
     }
 
     /// Composition value of a framing.
@@ -386,11 +435,71 @@ enum FramingAnalyzer {
         return place + 0.6 * size + room - 1.6 * (1 - whole)
     }
 
-    private static func findSubject(_ faces: [VNFaceObservation], _ people: [VNHumanObservation],
+    /// Separate objects in the foreground (not just "interesting areas"), and the one at `tap`.
+    private static func instances(_ handler: VNImageRequestHandler, at tap: CGPoint?) -> (all: [CGRect], tapped: CGRect?) {
+        let request = VNGenerateForegroundInstanceMaskRequest()
+        try? handler.perform([request])
+        guard let mask = request.results?.first?.instanceMask,
+              CVPixelBufferGetPixelFormatType(mask) == kCVPixelFormatType_OneComponent8 else { return ([], nil) }
+        CVPixelBufferLockBaseAddress(mask, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(mask, .readOnly) }
+        guard let base = CVPixelBufferGetBaseAddress(mask)?.assumingMemoryBound(to: UInt8.self) else { return ([], nil) }
+        let w = CVPixelBufferGetWidth(mask), h = CVPixelBufferGetHeight(mask), row = CVPixelBufferGetBytesPerRow(mask)
+        guard w > 1, h > 1 else { return ([], nil) }
+        var low = [(x: Int, y: Int)](repeating: (Int.max, Int.max), count: 256)
+        var high = [(x: Int, y: Int)](repeating: (-1, -1), count: 256)
+        for y in 0..<h {
+            for x in 0..<w {
+                let k = Int(base[y * row + x])
+                if k == 0 { continue }
+                low[k] = (min(low[k].x, x), min(low[k].y, y))
+                high[k] = (max(high[k].x, x), max(high[k].y, y))
+            }
+        }
+        func rect(_ k: Int) -> CGRect? {
+            guard high[k].x >= 0 else { return nil }
+            return CGRect(x: CGFloat(low[k].x) / CGFloat(w), y: CGFloat(low[k].y) / CGFloat(h),
+                          width: CGFloat(high[k].x - low[k].x + 1) / CGFloat(w),
+                          height: CGFloat(high[k].y - low[k].y + 1) / CGFloat(h))
+        }
+        var tapped: CGRect?
+        if let tap {
+            let x = min(max(Int(tap.x * CGFloat(w)), 0), w - 1), y = min(max(Int(tap.y * CGFloat(h)), 0), h - 1)
+            let k = Int(base[y * row + x])
+            if k > 0 { tapped = rect(k) }
+        }
+        return ((1..<256).compactMap(rect), tapped)
+    }
+
+    /// A thing. Where it touches the edge it goes on outside the picture, so it counts as cut off.
+    private static func thing(_ r: CGRect) -> Subject {
+        let edge: CGFloat = 0.012
+        var keep = r
+        var cut = false
+        if r.minX < edge { keep.origin.x -= r.width * 0.25; keep.size.width += r.width * 0.25; cut = true }
+        if r.maxX > 1 - edge { keep.size.width += r.width * 0.25; cut = true }
+        if r.minY < edge { keep.origin.y -= r.height * 0.25; keep.size.height += r.height * 0.25; cut = true }
+        if r.maxY > 1 - edge { keep.size.height += r.height * 0.25; cut = true }
+        return Subject(rect: r, keep: keep, anchor: CGPoint(x: keep.midX, y: keep.midY), isPerson: false, cut: cut)
+    }
+
+    private static func findSubject(_ tap: CGPoint?, _ found: (all: [CGRect], tapped: CGRect?), _ faces: [VNFaceObservation], _ people: [VNHumanObservation],
                                     _ animals: [VNRecognizedObjectObservation], _ objects: VNSaliencyImageObservation?,
                                     _ attention: VNSaliencyImageObservation?) -> Subject? {
         func area(_ r: CGRect) -> CGFloat { r.width * r.height }
         let unit = CGRect(x: 0, y: 0, width: 1, height: 1)
+        // The user's choice comes first.
+        var faces = faces
+        if let tap {
+            faces = faces.filter { FramingCoach.flip($0.boundingBox).insetBy(dx: -0.04, dy: -0.04).contains(tap) }
+            if faces.isEmpty {
+                if let r = found.tapped { return thing(r) }
+                let boxes = (objects?.salientObjects ?? []).map { FramingCoach.flip($0.boundingBox) }
+                    .filter { $0.contains(tap) && area($0) < 0.6 }
+                return thing(boxes.min { area($0) < area($1) }
+                    ?? CGRect(x: tap.x - 0.12, y: tap.y - 0.12, width: 0.24, height: 0.24).intersection(unit))
+            }
+        }
         if let main = faces.max(by: { area($0.boundingBox) < area($1.boundingBox) }) {
             // A group counts as one subject.
             let group = faces.filter { area($0.boundingBox) > area(main.boundingBox) * 0.45 }.map { FramingCoach.flip($0.boundingBox) }
@@ -409,18 +518,26 @@ enum FramingAnalyzer {
         }
         if let p = people.filter({ $0.confidence > 0.5 }).max(by: { area($0.boundingBox) < area($1.boundingBox) }) {
             let r = FramingCoach.flip(p.boundingBox)
-            return Subject(rect: r, keep: r, anchor: CGPoint(x: r.midX, y: r.midY), isPerson: false)
+            return thing(r)
         }
         if let p = animals.max(by: { area($0.boundingBox) < area($1.boundingBox) }) {
             let r = FramingCoach.flip(p.boundingBox)
-            return Subject(rect: r, keep: r, anchor: CGPoint(x: r.midX, y: r.midY), isPerson: false)
+            return thing(r)
+        }
+        // Large and near the middle wins; something running out of the picture is less likely the subject.
+        func weight(_ r: CGRect) -> CGFloat {
+            let middle = max(0, 1 - hypot(r.midX - 0.5, r.midY - 0.5))
+            return sqrt(area(r)) * (0.4 + middle) * (thing(r).cut ? 0.75 : 1)
+        }
+        if let r = found.all.filter({ area($0) > 0.012 && area($0) < 0.75 }).max(by: { weight($0) < weight($1) }) {
+            return thing(r)
         }
         let things = (objects?.salientObjects ?? []).filter { $0.confidence > 0.3 && area($0.boundingBox) < 0.75 }
         let pick = things.max(by: { area($0.boundingBox) * CGFloat($0.confidence) < area($1.boundingBox) * CGFloat($1.confidence) })
             ?? attention?.salientObjects?.first
         guard let pick, area(pick.boundingBox) > 0.004 else { return nil }
         let r = FramingCoach.flip(pick.boundingBox).intersection(unit)
-        return Subject(rect: r, keep: r, anchor: CGPoint(x: r.midX, y: r.midY), isPerson: false)
+        return thing(r)
     }
 
     /// -1 … 1, iOS 18+.

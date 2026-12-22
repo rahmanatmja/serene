@@ -10,6 +10,15 @@ struct CoachOverlay: View {
     var body: some View {
         let done = coach.phase == .aligned
         ZStack(alignment: .top) {
+            if let b = coach.subject {
+                // What it thinks the photo is about; tap something else to change it.
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .stroke(.white.opacity(0.75), lineWidth: 1.2)
+                    .frame(width: max(b.width * area.width, 1), height: max(b.height * area.height, 1))
+                    .position(x: area.minX + b.midX * area.width, y: area.minY + b.midY * area.height)
+                    .animation(.linear(duration: 0.12), value: b)
+                    .allowsHitTesting(false)
+            }
             if let b = coach.box {
                 let r = CGRect(x: area.minX + b.minX * area.width, y: area.minY + b.minY * area.height,
                                width: b.width * area.width, height: b.height * area.height)
@@ -25,12 +34,20 @@ struct CoachOverlay: View {
                 HStack(spacing: 8) {
                     if coach.phase == .analysing { ProgressView().tint(.white).controlSize(.small) }
                     else { Image(systemName: coach.icon).font(.system(size: 16, weight: .bold)) }
-                    Text(coach.hint).font(.system(size: 16, weight: .semibold))
+                    Text(coach.hint).font(.system(size: 15, weight: .semibold)).multilineTextAlignment(.center)
                 }
                 .foregroundStyle(done ? Color.black : .white)
                 .padding(.horizontal, 14).padding(.vertical, 9)
-                .background(Capsule().fill(done ? Color.green : .black.opacity(0.62)))
+                .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(done ? Color.green : .black.opacity(0.62)))
+                .padding(.horizontal, 16)
                 .allowsHitTesting(false)
+                if coach.phase == .guiding {
+                    Text(L("Wrong subject? Tap the right one."))
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.85))
+                        .shadow(color: .black.opacity(0.7), radius: 2)
+                        .allowsHitTesting(false)
+                }
 
                 if let z = coach.zoom, coach.phase == .guiding {
                     Button { camera.setZoom(z) } label: {

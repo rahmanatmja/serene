@@ -54,7 +54,7 @@ final class LookLibrary: ObservableObject {
     static func sidecarDefaults(for cube: URL) -> FilmSettings {
         if let d = try? Data(contentsOf: sidecarURL(for: cube)),
            let s = try? JSONDecoder().decode(FilmSettings.self, from: d) { return s }
-        return FilmSettings(grain: 0.2, vignette: 0.15)
+        return FilmSettings(vignette: 0.15)
     }
 
     func find(_ id: String) -> FilmLook {

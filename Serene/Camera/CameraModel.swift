@@ -117,7 +117,10 @@ final class CameraModel: NSObject, ObservableObject {
                 if doubleExposure { doubleExposure = false }
             }
             let on = dualMode
-            sessionQueue.async { if on { self.enterDual() } else { self.exitDual() } }
+            sessionQueue.async {
+                self.dualRetried = false
+                if on { self.enterDual() } else { self.exitDual() }
+            }
         }
     }
     /// Both cameras are running right now.
@@ -357,6 +360,8 @@ final class CameraModel: NSObject, ObservableObject {
     private let photoOutput = AVCapturePhotoOutput()
     // Dual camera — sessionQueue only.
     private var dual: DualCamera?
+    private var dualObserver: NSObjectProtocol?
+    private var dualRetried = false
     private var dualOn = false
     private let audioOutput = AVCaptureAudioDataOutput()
     private var audioInput: AVCaptureDeviceInput?
@@ -543,7 +548,7 @@ final class CameraModel: NSObject, ObservableObject {
                 self.setupLenses()
             }
             if self.dualOn {
-                _ = self.dual?.start()
+                if self.dual?.start() != true { self.dualBroke(0) }
             } else if self.configured && !self.session.isRunning {
                 self.session.startRunning()
             }
@@ -863,7 +868,9 @@ final class CameraModel: NSObject, ObservableObject {
         guard configured, !dualOn, captureMode == .photo, DualCamera.isSupported else { return }
         _ = pendingPhotos.wait(timeout: .now() + 3)
         session.stopRunning()
-        let d = dual ?? DualCamera()
+        // Always a fresh one: the normal camera changes the formats in between, and a session with formats
+        // that don't allow two cameras refuses to run (this is why Dual only worked the first time).
+        let d = DualCamera()
         d.onFrame = { [weak self] isFront, image in
             guard let self else { return }
             self.lock.lock()
@@ -879,13 +886,14 @@ final class CameraModel: NSObject, ObservableObject {
             DispatchQueue.main.async { self.toast = LF("Dual live didn't start (%@). Back first, then front.", why) }
             return
         }
-        if dual == nil {
-            NotificationCenter.default.addObserver(forName: .AVCaptureSessionRuntimeError, object: d.session,
-                                                   queue: .main) { [weak self] _ in
-                self?.dualMode = false
-                self?.toast = L("Dual stopped: the phone is too busy or too hot")
-            }
+        dualObserver = NotificationCenter.default.addObserver(
+            forName: .AVCaptureSessionRuntimeError, object: d.session, queue: nil
+        ) { [weak self] note in
+            let code = (note.userInfo?[AVCaptureSessionErrorKey] as? NSError)?.code ?? 0
+            self?.sessionQueue.async { self?.dualBroke(code) }
         }
+        let mp = d.megapixels
+        if mp < 10 { DispatchQueue.main.async { self.toast = LF("Dual runs, but photos are only %d MP", max(mp, 3)) } }
         dual = d
         dualOn = true
         lock.lock(); _dualOn = true; _dualFlip = false; lock.unlock()
@@ -896,6 +904,21 @@ final class CameraModel: NSObject, ObservableObject {
             self.lensPresets = [1]
         }
         focusDual(onFront: false)
+    }
+
+    /// The two-camera session stopped by itself: try once more, then carry on one after the other.
+    private func dualBroke(_ code: Int) {
+        guard dualOn else { return }
+        let again = !dualRetried
+        dualRetried = true
+        exitDual()
+        DispatchQueue.main.async {
+            self.dualHold = nil
+            self.freezeDual(nil)
+            self.isCapturing = false
+            if !again { self.toast = LF("Dual live didn't start (%@). Back first, then front.", "E\(code)") }
+        }
+        if again { enterDual() }
     }
 
     /// Focus, exposure and zoom act on the big picture.
@@ -917,7 +940,9 @@ final class CameraModel: NSObject, ObservableObject {
 
     private func exitDual() {
         guard dualOn else { return }
+        if let o = dualObserver { NotificationCenter.default.removeObserver(o); dualObserver = nil }
         dual?.stop()
+        dual = nil
         dualOn = false
         lock.lock(); _dualOn = false; _dualBack = nil; _dualFront = nil; lock.unlock()
         device = currentInput?.device
@@ -1213,7 +1238,8 @@ final class CameraModel: NSObject, ObservableObject {
         videoQueue.sync { self.finishRecording() }
         session.beginConfiguration()
         if mode == .video {
-            if session.canSetSessionPreset(.high) { session.sessionPreset = .high }
+            // The format is chosen below; no preset in between.
+            if session.canSetSessionPreset(.inputPriority) { session.sessionPreset = .inputPriority }
             if audioInput == nil, AVCaptureDevice.authorizationStatus(for: .audio) == .authorized,
                let mic = AVCaptureDevice.default(for: .audio),
                let input = try? AVCaptureDeviceInput(device: mic), session.canAddInput(input) {
@@ -1249,10 +1275,32 @@ final class CameraModel: NSObject, ObservableObject {
 
     /// Mode change; also swaps between separate lenses (photo) and the seamless multi-camera (video).
     private func switchMode(_ mode: CaptureMode) {
+        guard configured, !dualOn else { return }
+        _ = pendingPhotos.wait(timeout: .now() + 3)
+        let swap = nativeLensesOnly && currentInput?.device.position == .back
+        // One single change of the camera instead of several restarts; the last picture covers it.
+        lens.begin(from: latestFrame, ratio: 1)
+        session.beginConfiguration()
         if mode == .photo { applyCaptureMode(mode) }
-        if nativeLensesOnly && configured && currentInput?.device.position == .back { setupLenses() }
-        else if mode == .video { applyCaptureMode(mode) }
+        if swap { setupLenses() } else if mode == .video { applyCaptureMode(mode) }
+        session.commitConfiguration()
+        if let d = device {
+            if mode == .video {
+                if let f = videoFormat, d.activeFormat != f { applyVideoFormat(d) }
+            } else {
+                // The photo format is only known after the change.
+                resetFrameRate(d)
+                configureRAW()
+                configurePhotoDimensions()
+                configureLive()
+                configureDepth()
+            }
+        }
+        applyTotalZoom(totalZoom)
+        lens.switched()
     }
+
+    private var videoFormat: AVCaptureDevice.Format?
 
     /// Picks a camera format with the wanted resolution and frame rate (1080p/4K, 24/30/60).
     private func applyVideoFormat(_ d: AVCaptureDevice) {
@@ -1274,6 +1322,7 @@ final class CameraModel: NSObject, ObservableObject {
         }
         var format = best(target)
         if format == nil && video4K { format = best((1920, 1080)) }
+        videoFormat = format
         guard (try? d.lockForConfiguration()) != nil else { return }
         if let format {
             d.activeFormat = format

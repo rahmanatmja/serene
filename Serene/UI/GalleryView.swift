@@ -636,6 +636,16 @@ struct PhotoViewer: View {
             }
 
             VStack {
+                LinearGradient(colors: [.black.opacity(0.8), .clear], startPoint: .top, endPoint: .bottom)
+                    .frame(height: 130)
+                Spacer()
+                LinearGradient(colors: [.clear, .black.opacity(0.75)], startPoint: .top, endPoint: .bottom)
+                    .frame(height: 150)
+            }
+            .ignoresSafeArea()
+            .allowsHitTesting(false)
+
+            VStack {
                 ZStack {
                     viewerTitle
                     HStack {

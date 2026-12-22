@@ -298,3 +298,15 @@
 "Only one" = "Salah satu";
 "First press: the big picture, which then stays frozen. Second press: the small one." = "Jepret pertama: gambar besar, lalu dibekukan di preview. Jepret kedua: gambar kecil.";
 "One press takes both at the same moment." = "Sekali jepret, dua-duanya langsung diambil.";
+"Framing is fine" = "Framing udah oke";
+"Nothing clearly better from here. Try another angle, or tap your subject." = "Belum ada framing yang jelas lebih bagus dari sini. Coba sudut lain, atau ketuk objeknya.";
+"No clear subject. Tap what the photo is about." = "Objeknya belum jelas. Ketuk objek utamanya.";
+"Wrong subject? Tap the right one." = "Salah objek? Ketuk yang benar.";
+"Dual runs, but photos are only %d MP" = "Dual jalan, tapi fotonya cuma %d MP";
+"Done. Close Serene completely and open it again." = "Selesai. Tutup Serene sepenuhnya lalu buka lagi.";
+"This is not a Serene data file." = "Ini bukan file data Serene.";
+"Save data to a file" = "Simpan data ke file";
+"Load data from a file" = "Muat data dari file";
+"Could not create the file." = "File gagal dibuat.";
+"Move Serene" = "Pindahkan Serene";
+"Settings, sliders, presets, your own LUTs and film rolls. For moving from LiveContainer to a normal installation. Your photos are in the Photos app and stay there." = "Pengaturan, slider, preset, LUT sendiri, dan roll film. Untuk pindah dari LiveContainer ke instalasi biasa. Fotomu ada di app Photos dan tetap di sana.";

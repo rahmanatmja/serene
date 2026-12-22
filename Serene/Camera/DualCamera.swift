@@ -58,23 +58,22 @@ final class DualCamera: NSObject {
         guard connect(bi, backVideo, mirrored: false) else { session.commitConfiguration(); problem = "V1"; return false }
         guard connect(fi, frontVideo, mirrored: true) else { session.commitConfiguration(); problem = "V2"; return false }
         // Nice to have: without them the photo is taken from the live picture.
+        for o in [backPhoto, frontPhoto] { o.maxPhotoQualityPrioritization = .quality }
         hasBackPhoto = connect(bi, backPhoto, mirrored: false)
         hasFrontPhoto = connect(fi, frontPhoto, mirrored: true)
         session.commitConfiguration()
 
-        // Too heavy for the hardware: smaller formats, then without the photo outputs.
-        for width in [Int32(1440), 1280, 1024, 640] where session.hardwareCost > 1 { resize(b, f, width) }
-        if session.hardwareCost > 1 {
-            session.beginConfiguration()
-            session.removeOutput(frontPhoto)
-            session.removeOutput(backPhoto)
-            hasBackPhoto = false
-            hasFrontPhoto = false
-            session.commitConfiguration()
-            for width in [Int32(1920), 1440, 1280, 1024, 640] {
-                resize(b, f, width)
-                if session.hardwareCost <= 1 { break }
-            }
+        // Too heavy for the hardware: first a lighter front camera (it is the small picture), then both,
+        // and only at the very end without full-size photos.
+        let steps: [(Int32, Int32)] = [(1920, 1440), (1920, 1280), (1920, 1024), (1920, 640), (1440, 1024), (1280, 640)]
+        for st in steps where session.hardwareCost > 1 { resize(b, f, st.0, st.1) }
+        if session.hardwareCost > 1 && hasFrontPhoto {
+            drop(frontPhoto); hasFrontPhoto = false
+            for st in steps { resize(b, f, st.0, st.1); if session.hardwareCost <= 1 { break } }
+        }
+        if session.hardwareCost > 1 && hasBackPhoto {
+            drop(backPhoto); hasBackPhoto = false
+            for st in steps { resize(b, f, st.0, st.1); if session.hardwareCost <= 1 { break } }
         }
         guard session.hardwareCost <= 1 else {
             problem = String(format: "C%.1f", session.hardwareCost)
@@ -88,11 +87,24 @@ final class DualCamera: NSObject {
         return true
     }
 
-    private func resize(_ b: AVCaptureDevice, _ f: AVCaptureDevice, _ width: Int32) {
+    private func resize(_ b: AVCaptureDevice, _ f: AVCaptureDevice, _ backWidth: Int32, _ frontWidth: Int32) {
         session.beginConfiguration()
-        _ = Self.setFormat(b, maxWidth: width)
-        _ = Self.setFormat(f, maxWidth: width)
+        _ = Self.setFormat(b, maxWidth: backWidth)
+        _ = Self.setFormat(f, maxWidth: frontWidth)
         session.commitConfiguration()
+    }
+
+    private func drop(_ o: AVCaptureOutput) {
+        session.beginConfiguration()
+        session.removeOutput(o)
+        session.commitConfiguration()
+    }
+
+    /// Size of the photos of the big picture, in megapixels.
+    var megapixels: Int {
+        guard hasBackPhoto else { return 0 }
+        let d = backPhoto.maxPhotoDimensions
+        return Int((Double(d.width) * Double(d.height) / 1_000_000).rounded())
     }
 
     func start() -> Bool {
@@ -127,6 +139,7 @@ final class DualCamera: NSObject {
         let s = output.availablePhotoCodecTypes.contains(.hevc)
             ? AVCapturePhotoSettings(format: [AVVideoCodecKey: AVVideoCodecType.hevc]) : AVCapturePhotoSettings()
         s.maxPhotoDimensions = output.maxPhotoDimensions
+        s.photoQualityPrioritization = .quality
         if output.supportedFlashModes.contains(flash) { s.flashMode = flash }
         ShutterFeedback.silenceSystemSound(s, on: output)
         photoDone = completion
@@ -186,9 +199,10 @@ final class DualCamera: NSObject {
             f.supportedMaxPhotoDimensions.map { Int($0.width) * Int($0.height) }.max() ?? 0
         }
         func speed(_ f: AVCaptureDevice.Format) -> Double { f.videoSupportedFrameRateRanges.map(\.maxFrameRate).max() ?? 0 }
-        func rank(_ f: AVCaptureDevice.Format) -> (Int32, Int, Int, Double) {
+        func rank(_ f: AVCaptureDevice.Format) -> (Int, Int32, Int, Int, Double) {
             let p = pixels(f)
-            return (size(f).width, p <= 13_000_000 ? 1 : 0, f.isVideoBinned ? 1 : 0, -speed(f))
+            // Full 12MP photos come first: a light video format alone gives small, soft photos.
+            return (p >= 12_000_000 ? 1 : 0, size(f).width, p <= 13_000_000 ? 1 : 0, f.isVideoBinned ? 1 : 0, -speed(f))
         }
         guard let best = usable.max(by: { rank($0) < rank($1) }),
               (try? d.lockForConfiguration()) != nil else { return false }
