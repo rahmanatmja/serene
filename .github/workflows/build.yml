@@ -9,6 +9,11 @@ on:
 permissions:
   contents: write
 
+# A newer push replaces a build that is still running.
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     runs-on: macos-15-intel
@@ -22,7 +27,13 @@ jobs:
           echo "tag=v$v" >> "$GITHUB_OUTPUT"
 
       - name: Install XcodeGen
-        run: brew install xcodegen
+        # Prebuilt, pinned and checked: `brew install` took 6-10 minutes, this takes seconds.
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/xcodegen.zip" \
+            https://github.com/yonaskolb/XcodeGen/releases/download/2.45.4/xcodegen.zip
+          echo "090ec29491aad50aec10631bf6e62253fed733c50f3aab0f5ffc86bc170bdbef  $RUNNER_TEMP/xcodegen.zip" | shasum -a 256 -c -
+          unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/xcodegen/bin" >> "$GITHUB_PATH"
 
       - name: Pick Xcode 16 if available
         run: |
