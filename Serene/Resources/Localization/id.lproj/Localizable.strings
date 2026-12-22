@@ -265,7 +265,6 @@
 "Import photo" = "Impor foto";
 "4K applies the look to every frame live, which is heavy: if the video stutters, use 1080p.\n\nStabilisation is at its strongest while recording, so the video can be a little tighter than the viewfinder." = "4K memproses look di setiap frame secara langsung dan cukup berat: kalau videonya patah-patah, pakai 1080p.\n\nStabilisasi rekaman dipasang paling kuat, jadi hasil video bisa sedikit lebih sempit dari preview.";
 "Back and front camera together. Tap the small picture to swap." = "Kamera belakang dan depan bareng. Ketuk gambar kecil untuk tukar.";
-"Both cameras can't run together here: back first, then front" = "Dua kamera nggak bisa nyala bareng di sini: belakang dulu, lalu depan";
 "Dual stopped: the phone is too busy or too hot" = "Dual berhenti: HP terlalu sibuk atau panas";
 "Follows the ring/silent switch. Some countries don't allow the iPhone's own shutter sound to be turned off." = "Mengikuti tombol senyap iPhone. Di beberapa negara, suara shutter bawaan iPhone nggak bisa dimatikan.";
 "Get closer or zoom in" = "Mendekat atau zoom";
@@ -289,3 +288,4 @@
 "iPhone sound" = "Suara iPhone";
 "Tap the wand for help with framing" = "Ketuk tongkat untuk bantuan framing";
 "Looks good — shoot" = "Udah bagus, jepret!";
+"Dual live didn't start (%@). Back first, then front." = "Dual langsung gagal nyala (%@). Belakang dulu, lalu depan.";

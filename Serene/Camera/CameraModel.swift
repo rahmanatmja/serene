@@ -821,8 +821,10 @@ final class CameraModel: NSObject, ObservableObject {
         }
         guard d.configure(), d.start(), d.back != nil else {
             d.stop()
+            let why = d.problem
+            restoreAfterDual()
             session.startRunning()
-            DispatchQueue.main.async { self.toast = L("Both cameras can't run together here: back first, then front") }
+            DispatchQueue.main.async { self.toast = LF("Dual live didn't start (%@). Back first, then front.", why) }
             return
         }
         if dual == nil {
@@ -867,17 +869,21 @@ final class CameraModel: NSObject, ObservableObject {
         dualOn = false
         lock.lock(); _dualOn = false; _dualBack = nil; _dualFront = nil; lock.unlock()
         device = currentInput?.device
-        // Dual gave the cameras smaller formats; re-applying the preset brings back full photo resolution.
-        session.beginConfiguration()
-        session.sessionPreset = .high
-        session.commitConfiguration()
-        applyCaptureMode(.photo)
+        restoreAfterDual()
         setupLenses()
         configurePhotoDimensions()
         if let d = device { readManualRanges(d) }
         session.startRunning()
         let flash = device?.hasFlash ?? false
         DispatchQueue.main.async { self.dualLive = false; self.dualSwapped = false; self.flashSupported = flash }
+    }
+
+    /// Dual gave the cameras smaller formats; re-applying the preset brings back full photo resolution.
+    private func restoreAfterDual() {
+        session.beginConfiguration()
+        session.sessionPreset = .high
+        session.commitConfiguration()
+        applyCaptureMode(.photo)
     }
 
     private func captureDual(recipe: FilmRecipe) {
