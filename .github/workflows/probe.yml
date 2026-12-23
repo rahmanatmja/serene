@@ -1,0 +1,12 @@
+name: probe
+on: { push: { branches: [sdk-probe] } }
+jobs:
+  probe:
+    runs-on: macos-15-intel
+    steps:
+      - run: |
+          ls -d /Applications/Xcode*.app
+          X=$(ls -d /Applications/Xcode_26*.app | grep -vi beta | sort -V | tail -1); sudo xcode-select -s "$X"; xcodebuild -version
+          xcrun metal --version || echo NOMETAL
+          cd $(xcrun --sdk iphoneos --show-sdk-path)/System/Library/Frameworks/AVFoundation.framework/Headers
+          for f in AVCaptureInput.h AVCaptureDevice.h AVCaptureMetadataOutput.h AVCaptureDepthDataOutput.h AVCaptureVideoDataOutput.h AVCapturePhotoOutput.h; do echo "=== $f"; grep -n -i -B28 -A3 "cinematicvideo\|simulatedAperture" $f | grep -v "^--$" ; done
