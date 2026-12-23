@@ -1072,7 +1072,7 @@ final class CameraModel: NSObject, ObservableObject {
                 d.focusMode = .continuousAutoFocus
             }
         }
-        let ok = spot.map { $0.level > target * 0.75 && $0.level < 0.95 && $0.around < 0.45 } ?? false
+        let ok = spot.map { $0.level > target * 0.75 && $0.level < 0.95 && $0.around < 0.3 && !$0.cut } ?? false
         DispatchQueue.main.async {
             if self.moonFound != ok { self.moonFound = ok }
             self.liveISO = Float(iso)
@@ -2579,18 +2579,23 @@ final class CameraModel: NSObject, ObservableObject {
                     if d.isFocusModeSupported(.continuousAutoFocus) { d.focusMode = .continuousAutoFocus }
                     d.unlockForConfiguration()
                 }
-                DispatchQueue.main.async { self?.toast = L("Stacking…") }
+                // The phone may move now, and the next photo can be taken; the rest happens in the background.
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    self.nightProgress = 0
+                    self.isCapturing = false
+                    self.moonCapture = nil
+                    self.toast = L("Done, you can move. Stacking…")
+                }
             } done: { [weak self] stack, info in
                 guard let self else { return }
                 let picture = stack.count > 0 ? stack.result(zoom: zoom) : nil
-                DispatchQueue.main.async { self.nightProgress = 0; self.moonCapture = nil }
                 guard let picture else {
-                    DispatchQueue.main.async { self.isCapturing = false; self.toast = L("The moon wasn't found. Aim at it and wait for the yellow mark.") }
+                    DispatchQueue.main.async { self.toast = L("The moon wasn't found. Aim at it and wait for the yellow mark.") }
                     return
                 }
                 let processor = PhotoCaptureProcessor(recipe: final, mode: .bake, context: self.processingContext, queue: self.processQueue) { result in
                     DispatchQueue.main.async {
-                        self.isCapturing = false
                         switch result {
                         case .success(.saved(let thumb)): self.lastThumbnail = thumb
                         case .success(.rolled(let n, let size)): self.rollShot(n, size)

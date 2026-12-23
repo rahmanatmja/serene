@@ -316,7 +316,7 @@ struct CameraScreen: View {
                 if camera.nightProgress > 0 {
                     VStack(spacing: 8) {
                         ProgressView().tint(.white)
-                        Text(L("Hold still…")).font(.system(size: 14, weight: .semibold))
+                        Text(L("Hold still…") + " \(camera.nightProgress)").font(.system(size: 14, weight: .semibold).monospacedDigit())
                     }
                     .foregroundStyle(.white)
                     .padding(18)

@@ -5,7 +5,7 @@ import ImageIO
 
 /// A single bright disc in a dark picture. Works on small luminance bitmaps, top row first.
 enum MoonFinder {
-    struct Spot { var x: Double, y: Double, radius: Double, level: Float, around: Float }
+    struct Spot { var x: Double, y: Double, radius: Double, level: Float, around: Float, cut: Bool }
 
     /// `keep`: how bright a point must be, compared with the brightest one, to belong to the disc.
     static func find(_ lum: [Float], _ w: Int, _ h: Int, keep: Float = 0.45) -> Spot? {
@@ -23,13 +23,14 @@ enum MoonFinder {
         let limit = peak * keep
         var seen = [Bool](repeating: false, count: w * h)
         var stack = [at], inside: [Float] = []
-        var sx = 0.0, sy = 0.0
+        var sx = 0.0, sy = 0.0, cut = false
         seen[at] = true
         while let i = stack.popLast() {
             guard lum[i] >= limit else { continue }
             let x = i % w, y = i / w
             sx += Double(x); sy += Double(y)
             inside.append(lum[i])
+            if x == 0 || y == 0 || x == w - 1 || y == h - 1 { cut = true }
             if x > 0, !seen[i - 1] { seen[i - 1] = true; stack.append(i - 1) }
             if x < w - 1, !seen[i + 1] { seen[i + 1] = true; stack.append(i + 1) }
             if y > 0, !seen[i - w] { seen[i - w] = true; stack.append(i - w) }
@@ -42,7 +43,7 @@ enum MoonFinder {
         for i in stride(from: 0, to: w * h, by: 7) { rest.append(lum[i]) }
         rest.sort()
         return Spot(x: sx / n, y: sy / n, radius: (n / .pi).squareRoot(),
-                    level: inside[Int(n * 0.8)], around: rest[rest.count / 2])
+                    level: inside[Int(n * 0.8)], around: rest[rest.count / 2], cut: cut)
     }
 }
 
@@ -115,7 +116,7 @@ final class MoonStack {
         let w = Int(small.extent.width), h = Int(small.extent.height)
         guard w > 16, h > 16 else { return nil }
         guard var s = MoonFinder.find(Self.luminance(pixels(small, x: 0, y: 0, w: w, h: h)), w, h, keep: 0.35),
-              s.radius < Double(min(w, h)) * 0.45, s.around < s.level * 0.5 else { return nil }
+              !s.cut, s.radius < Double(min(w, h)) * 0.42, s.around < s.level * 0.4 else { return nil }
         s.x = (s.x + 0.5) / Double(k); s.y = (s.y + 0.5) / Double(k); s.radius /= Double(k)
         return s
     }
@@ -235,15 +236,15 @@ final class MoonStack {
 
     /// Shift, turn and brightness that lay `f` on `ref` (Gauss-Newton).
     private func align(_ ref: [Float], _ rc: (Double, Double), _ f: [Float], _ fc: (Double, Double)) -> Shift {
-        let n = side, reach = radius * 1.15
+        let n = side, reach = radius * 1.15, step = max(Int(radius / 60), 1)
         var s = Shift(x: fc.0 - rc.0, y: fc.1 - rc.1, turn: 0, gain: 1, error: 1)
         ref.withUnsafeBufferPointer { g in
             f.withUnsafeBufferPointer { h in
                 for _ in 0..<12 {
                     let c = cos(s.turn), sn = sin(s.turn)
                     var a = 0.0, b = 0.0, gg = 0.0
-                    for y in 0..<n {
-                        for x in 0..<n {
+                    for y in stride(from: 0, to: n, by: step) {
+                        for x in stride(from: 0, to: n, by: step) {
                             let u = Double(x) - rc.0, v = Double(y) - rc.1
                             guard u * u + v * v < reach * reach else { continue }
                             let i = Double(Self.sample(h, n, c * u - sn * v + rc.0 + s.x, sn * u + c * v + rc.1 + s.y)), r = Double(g[y * n + x])
@@ -255,8 +256,8 @@ final class MoonStack {
                     s.gain = Float(gain)
                     s.error = gg > 0 ? max(gg - gain * a, 0) / gg : 1
                     var m = [Double](repeating: 0, count: 9), e = [0.0, 0.0, 0.0]
-                    for y in 0..<n {
-                        for x in 0..<n {
+                    for y in stride(from: 0, to: n, by: step) {
+                        for x in stride(from: 0, to: n, by: step) {
                             let u = Double(x) - rc.0, v = Double(y) - rc.1
                             guard u * u + v * v < reach * reach else { continue }
                             let px = c * u - sn * v + rc.0 + s.x, py = sn * u + c * v + rc.1 + s.y
@@ -333,7 +334,8 @@ final class MoonStack {
 
         // The disc itself (any phase).
         let smooth = Self.blur(l, n, 2)
-        let top = Self.percentile(smooth.filter { $0 > 0.3 * (smooth.max() ?? 0) }, 0.8)
+        let floor = 0.3 * (smooth.max() ?? 0)       // once, not for every pixel
+        let top = Self.percentile(smooth.filter { $0 > floor }, 0.8)
         let disc = smooth.map { $0 > 0.3 * top ? Float(1) : 0 }
         // Sharpening that never looks past the edge, so it can't draw a ring.
         let grid = Float(radius) * Float(k)
