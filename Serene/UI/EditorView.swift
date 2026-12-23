@@ -28,7 +28,7 @@ final class EditorModel: ObservableObject {
     @Published var detecting = false
     /// Person matte / depth saved with the photo (portrait blur), if any.
     @Published var hasDepth = false
-    private var mask: CIImage?
+    private var mask: Portrait.Depth?
     @Published var border: String? { didSet { schedule() } }
     @Published var borderInfo = false { didSet { schedule() } }
     @Published var borderCustom = "" { didSet { schedule() } }

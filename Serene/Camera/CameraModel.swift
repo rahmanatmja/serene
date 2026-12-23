@@ -115,6 +115,7 @@ final class CameraModel: NSObject, ObservableObject {
             if dualMode {
                 if nightMode { nightMode = false }
                 if doubleExposure { doubleExposure = false }
+                if portraitMode { portraitMode = false }
             }
             let on = dualMode
             sessionQueue.async {
@@ -176,10 +177,82 @@ final class CameraModel: NSObject, ObservableObject {
     @Published var portraitMode: Bool = UserDefaults.standard.bool(forKey: "portraitMode") {
         didSet {
             CameraModel.defaults.set(portraitMode, forKey: "portraitMode")
-            sessionQueue.async { self.configureDepth(); self.configurePhotoDimensions() }
+            if portraitMode {
+                if manualMode { manualMode = false }
+                if dualMode { dualMode = false }
+            }
+            portraitFocus = nil
+            lock.lock(); _focusAt = nil; lock.unlock()
+            rebuildRig()
         }
     }
     @Published private(set) var depthSupported = false
+
+    // MARK: Aperture (Portrait photos and Cinematic video)
+    /// f-number of the simulated lens; smaller = more blur.
+    @Published var aperture: Double = (UserDefaults.standard.object(forKey: "aperture") as? Double) ?? 2.8 {
+        didSet {
+            CameraModel.defaults.set(aperture, forKey: "aperture")
+            lock.lock(); _aperture = aperture; lock.unlock()
+            sessionQueue.async { self.applyAperture() }
+        }
+    }
+    /// The aperture control makes sense right now.
+    var apertureActive: Bool {
+        !dualMode && (captureMode == .photo ? portraitMode : bokehVideo)
+    }
+    /// Portrait: focus point in the upright portrait frame (0…1 from the top-left); nil = nearest subject.
+    @Published private(set) var portraitFocus: CGPoint?
+
+    /// Cinematic video like the iPhone's own (iOS 26): live background blur, tap to pull focus.
+    @Published var bokehVideo = UserDefaults.standard.bool(forKey: "bokehVideo") {
+        didSet {
+            guard bokehVideo != oldValue else { return }
+            CameraModel.defaults.set(bokehVideo, forKey: "bokehVideo")
+            if bokehVideo { if manualMode { manualMode = false }; if antiFlicker { antiFlicker = false } }
+            rebuildRig()
+        }
+    }
+    static var bokehVideoAvailable: Bool {
+        if #available(iOS 26.0, *) { return cinematicDevice(.back, .builtInDualWideCamera) != nil }
+        return false
+    }
+
+    // MARK: Video helpers
+    /// Shutter locked to the 50 Hz mains (1/50 or 1/100), so LED lamps don't band or flicker.
+    @Published var antiFlicker = UserDefaults.standard.bool(forKey: "antiFlicker") {
+        didSet {
+            guard antiFlicker != oldValue else { return }
+            CameraModel.defaults.set(antiFlicker, forKey: "antiFlicker")
+            if antiFlicker && bokehVideo { bokehVideo = false }
+            rebuildRig()
+        }
+    }
+    /// Exposure and white balance stay exactly as they are now, also for the next clips.
+    @Published var colorLock = false {
+        didSet {
+            guard colorLock != oldValue else { return }
+            let on = colorLock
+            sessionQueue.async { self.setColorLock(on) }
+        }
+    }
+    /// Recording stops by itself after this many seconds (0 = off).
+    @Published var clipSeconds = UserDefaults.standard.integer(forKey: "clipSeconds") {
+        didSet { CameraModel.defaults.set(clipSeconds, forKey: "clipSeconds") }
+    }
+    /// Smooth zoom from A to B while recording.
+    @Published var autoZoom = UserDefaults.standard.bool(forKey: "autoZoom") {
+        didSet { CameraModel.defaults.set(autoZoom, forKey: "autoZoom") }
+    }
+    @Published var autoZoomFrom: Double = (UserDefaults.standard.object(forKey: "autoZoomFrom") as? Double) ?? 1 {
+        didSet { CameraModel.defaults.set(autoZoomFrom, forKey: "autoZoomFrom") }
+    }
+    @Published var autoZoomTo: Double = (UserDefaults.standard.object(forKey: "autoZoomTo") as? Double) ?? 1.5 {
+        didSet { CameraModel.defaults.set(autoZoomTo, forKey: "autoZoomTo") }
+    }
+    @Published var autoZoomSeconds: Double = (UserDefaults.standard.object(forKey: "autoZoomSeconds") as? Double) ?? 4 {
+        didSet { CameraModel.defaults.set(autoZoomSeconds, forKey: "autoZoomSeconds") }
+    }
     /// Front camera: save photos/videos mirrored (as seen in the preview) or as others see you.
     @Published var mirrorFront: Bool = (UserDefaults.standard.object(forKey: "mirrorFront") as? Bool) ?? true {
         didSet {
@@ -243,7 +316,17 @@ final class CameraModel: NSObject, ObservableObject {
     @Published private(set) var liveISO: Float = 100
     @Published private(set) var liveShutter: Double = 1.0 / 60
     @Published var manualMode = false {
-        didSet { if !manualMode { manualISO = nil; manualShutter = nil; manualKelvin = nil; manualFocus = nil } }
+        didSet {
+            guard manualMode != oldValue else { return }
+            if manualMode {
+                if bokehVideo { bokehVideo = false }
+                if portraitMode { portraitMode = false }
+            } else {
+                manualISO = nil; manualShutter = nil; manualKelvin = nil; manualFocus = nil
+            }
+            // iOS allows ISO, shutter, white balance and focus by hand only on a single lens.
+            rebuildRig()
+        }
     }
     @Published var manualISO: Float? { didSet { applyManualExposure() } }
     @Published var manualShutter: Double? { didSet { applyManualExposure() } }
@@ -263,7 +346,7 @@ final class CameraModel: NSObject, ObservableObject {
     @Published var nativeLensesOnly: Bool = UserDefaults.standard.bool(forKey: "nativeLensesOnly") {
         didSet {
             CameraModel.defaults.set(nativeLensesOnly, forKey: "nativeLensesOnly")
-            sessionQueue.async { if self.configured { self.setupLenses() } }
+            rebuildRig()
         }
     }
     @Published var proRAW: Bool = UserDefaults.standard.bool(forKey: "proRAW") {
@@ -379,6 +462,16 @@ final class CameraModel: NSObject, ObservableObject {
         if latestShotTaken && inFlight.count < 4 { isCapturing = false }
     }
     private var configured = false
+    /// Which camera hardware is in use (sessionQueue).
+    private enum Rig { case virtual, physical, portrait, cinematic }
+    private var rig = Rig.virtual
+    private let depthOutput = AVCaptureDepthDataOutput()
+    private let depthQueue = DispatchQueue(label: "serene.depth", qos: .userInitiated)
+    private var colorLockOn = false
+    private var flickerTimer: DispatchSourceTimer?
+    private var flickerBright = false
+    private var autoZoomToken = 0
+    private var clipWork: DispatchWorkItem?
     private var biasStart: Float = 0
     private var countdownTimer: Timer?
     private var burstTimer: Timer?
@@ -444,6 +537,12 @@ final class CameraModel: NSObject, ObservableObject {
     private var _dualFront: CIImage?
     private var _dualBoth = (UserDefaults.standard.object(forKey: "dualShowBoth") as? Bool) ?? true
     private var _frozen: CIImage?
+    private var _recording = false
+    private var _dualQueued = 0
+    private var _aperture = (UserDefaults.standard.object(forKey: "aperture") as? Double) ?? 2.8
+    private var _depth: CIImage?
+    private var _depthFocus: Float = 0
+    private var _focusAt: CGPoint?
     private var _renderLook: FilmLook = CameraModel.savedLook()
     private var _renderSettings: FilmSettings = CameraModel.savedLook().defaults
     private var _effectSeed = Int.random(in: 0..<1000)
@@ -480,6 +579,16 @@ final class CameraModel: NSObject, ObservableObject {
     private var dualSmallFrame: CIImage? {
         lock.lock(); defer { lock.unlock() }
         return _dualOn ? (_dualFlip ? _dualBack : _dualFront) : nil
+    }
+    /// Live depth for the Portrait viewfinder: disparity (upright, same view as the frame), focus distance, blur 0…1.
+    var portraitPreview: (depth: CIImage, focus: Float, amount: Double)? {
+        lock.lock(); defer { lock.unlock() }
+        guard let _depth else { return nil }
+        return (_depth, _depthFocus, Portrait.amount(fNumber: _aperture))
+    }
+    private var recordingNow: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return _recording
     }
     var renderState: (FilmLook, FilmSettings) {
         lock.lock(); defer { lock.unlock() }
@@ -565,6 +674,9 @@ final class CameraModel: NSObject, ObservableObject {
         recordOutput.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA]
         recordOutput.alwaysDiscardsLateVideoFrames = true
         recordOutput.setSampleBufferDelegate(self, queue: videoQueue)
+        depthOutput.isFilteringEnabled = true
+        depthOutput.alwaysDiscardsLateDepthData = true
+        depthOutput.setDelegate(self, callbackQueue: depthQueue)
         if session.canAddOutput(photoOutput) {
             session.addOutput(photoOutput)
             photoOutput.maxPhotoQualityPrioritization = .quality
@@ -581,11 +693,18 @@ final class CameraModel: NSObject, ObservableObject {
     }
 
     /// Finds the optical stops (lenses) and attaches the 1x camera. Runs on sessionQueue.
-    private func setupLenses() {
+    private func setupLenses(keepZoom: Bool = false) {
         var newStops: [Stop] = []
         var virtualOneX: CGFloat = 1
+        let zoomBefore = totalZoom
+        rig = wantedRig()
 
-        if position == .front {
+        if rig == .portrait || rig == .cinematic { newStops = depthStops(cinematic: rig == .cinematic) }
+        if newStops.isEmpty && (rig == .portrait || rig == .cinematic) { rig = .virtual }
+
+        if !newStops.isEmpty {
+            // Cameras that measure depth: wide + ultra-wide for 1x, wide + tele for 3x.
+        } else if position == .front {
             if let d = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .front) {
                 // Like the native camera: 1x is a crop of the front sensor; the arrows button widens to the full sensor.
                 if d.maxAvailableVideoZoomFactor >= 1.25 {
@@ -594,8 +713,8 @@ final class CameraModel: NSObject, ObservableObject {
                     newStops = [Stop(mult: 1, device: d, factor: 1)]
                 }
             }
-        } else if nativeLensesOnly && captureMode == .photo {
-            // Photos only: in video, separate cameras would mean a cut every time the lens changes.
+        } else if rig == .physical {
+            // Single lenses: "native lenses only" (photos), and whenever something is set by hand.
             let physical: [(AVCaptureDevice.DeviceType, CGFloat)] = [
                 (.builtInUltraWideCamera, 0.5), (.builtInWideAngleCamera, 1), (.builtInTelephotoCamera, 3),
             ]
@@ -638,9 +757,156 @@ final class CameraModel: NSObject, ObservableObject {
         session.commitConfiguration()
         configured = currentInput != nil
         if captureMode == .video { applyCaptureMode(.video) }
-        applyTotalZoom(1)
+        applyTotalZoom(keepZoom ? zoomBefore : 1)
+        updateFlickerLoop()
         let list = presets
         DispatchQueue.main.async { self.lensPresets = list }
+    }
+
+    private func wantedRig() -> Rig {
+        if captureMode == .video && bokehVideo { return .cinematic }
+        if captureMode == .photo && portraitMode { return .portrait }
+        if manualMode || (captureMode == .video && antiFlicker) || (nativeLensesOnly && captureMode == .photo) { return .physical }
+        return .virtual
+    }
+
+    private static func cinematicDevice(_ position: AVCaptureDevice.Position, _ type: AVCaptureDevice.DeviceType) -> AVCaptureDevice? {
+        guard #available(iOS 26.0, *), let d = AVCaptureDevice.default(type, for: .video, position: position),
+              d.formats.contains(where: { $0.isCinematicVideoCaptureSupported }) else { return nil }
+        return d
+    }
+
+    /// 1x, and 3x where the tele camera supports it too.
+    private func depthStops(cinematic: Bool) -> [Stop] {
+        func device(_ t: AVCaptureDevice.DeviceType) -> AVCaptureDevice? {
+            cinematic ? Self.cinematicDevice(position, t) : AVCaptureDevice.default(t, for: .video, position: position)
+        }
+        if position == .front {
+            guard let d = device(.builtInTrueDepthCamera) else { return [] }
+            return d.maxAvailableVideoZoomFactor >= 1.25
+                ? [Stop(mult: 0.8, device: d, factor: 1), Stop(mult: 1, device: d, factor: 1.25)]
+                : [Stop(mult: 1, device: d, factor: 1)]
+        }
+        var out: [Stop] = []
+        if let d = device(.builtInDualWideCamera) {
+            out.append(Stop(mult: 1, device: d, factor: d.virtualDeviceSwitchOverVideoZoomFactors.first.map { CGFloat(truncating: $0) } ?? 2))
+        }
+        if let d = device(.builtInDualCamera), let f = d.virtualDeviceSwitchOverVideoZoomFactors.first.map({ CGFloat(truncating: $0) }) {
+            out.append(Stop(mult: out.isEmpty ? 1 : f.rounded(), device: d, factor: out.isEmpty ? 1 : f))
+        }
+        return out
+    }
+
+    /// The set of cameras changes (manual, Portrait, Cinematic…): one covered switch. Not while recording.
+    private func rebuildRig() {
+        let mode = captureMode
+        sessionQueue.async {
+            guard self.configured, !self.dualOn, !self.recordingNow else { return }
+            self.switchMode(mode, keepZoom: true)
+        }
+    }
+
+    /// The camera itself blurs the background and pulls focus (iOS 26 Cinematic).
+    private var isCine: Bool {
+        guard !dualOn, #available(iOS 26.0, *) else { return false }
+        return currentInput?.isCinematicVideoCaptureEnabled ?? false
+    }
+
+    private func applyAperture() {
+        guard isCine, !recordingNow, #available(iOS 26.0, *), let input = currentInput else { return }
+        let f = input.device.activeFormat
+        guard f.minSimulatedAperture > 0 else { return }
+        input.simulatedAperture = min(max(Float(aperture), f.minSimulatedAperture), f.maxSimulatedAperture)
+    }
+
+    /// Faces for exposure. Cinematic refuses a metadata output with other types, so it leaves the session then.
+    private func syncMetadata() {
+        if isCine || rig == .cinematic {
+            if session.outputs.contains(metadataOutput) { session.removeOutput(metadataOutput) }
+            return
+        }
+        if !session.outputs.contains(metadataOutput), session.canAddOutput(metadataOutput) { session.addOutput(metadataOutput) }
+        if session.outputs.contains(metadataOutput), metadataOutput.availableMetadataObjectTypes.contains(.face) {
+            metadataOutput.metadataObjectTypes = [.face]
+        }
+    }
+
+    // MARK: Colour lock + anti-flicker (sessionQueue)
+    private func setColorLock(_ on: Bool) {
+        colorLockOn = on
+        guard let d = device, (try? d.lockForConfiguration()) != nil else { return }
+        defer { d.unlockForConfiguration() }
+        if on {
+            if d.exposureMode != .custom, d.isExposureModeSupported(.locked) { d.exposureMode = .locked }
+            if d.isWhiteBalanceModeSupported(.locked) { d.whiteBalanceMode = .locked }
+        } else {
+            var manualExposure = false, manualWB = false
+            DispatchQueue.main.sync {
+                manualExposure = self.manualISO != nil || self.manualShutter != nil
+                manualWB = self.manualKelvin != nil
+            }
+            if !manualExposure, flickerTimer == nil, d.isExposureModeSupported(.continuousAutoExposure) { d.exposureMode = .continuousAutoExposure }
+            if !manualWB, d.isWhiteBalanceModeSupported(.continuousAutoWhiteBalance) { d.whiteBalanceMode = .continuousAutoWhiteBalance }
+        }
+    }
+
+    /// A new lens starts on auto: let it settle, then lock again.
+    private func relockColor() {
+        guard colorLockOn else { return }
+        colorLockOn = false
+        sessionQueue.asyncAfter(deadline: .now() + 0.9) {
+            var want = false
+            DispatchQueue.main.sync { want = self.colorLock }
+            if want { self.setColorLock(true) }
+        }
+    }
+
+    private func updateFlickerLoop() {
+        let want = antiFlicker && captureMode == .video && rig == .physical && !dualOn
+        if !want {
+            guard flickerTimer != nil else { return }
+            flickerTimer?.cancel()
+            flickerTimer = nil
+            applyManualExposure()       // back to auto, or to what is set by hand
+            return
+        }
+        guard flickerTimer == nil else { return }
+        flickerBright = false
+        let t = DispatchSource.makeTimerSource(queue: sessionQueue)
+        t.schedule(deadline: .now() + 0.4, repeating: 0.1)
+        t.setEventHandler { [weak self] in self?.flickerTick() }
+        flickerTimer = t
+        t.resume()
+    }
+
+    /// Auto exposure of our own: the shutter only takes multiples of a lamp's half cycle, ISO does the rest.
+    private func flickerTick() {
+        guard !colorLockOn, manualISO == nil, manualShutter == nil, !aeafLocked,
+              let d = device, d.isExposureModeSupported(.custom), (try? d.lockForConfiguration()) != nil else { return }
+        defer { d.unlockForConfiguration() }
+        let f = d.activeFormat
+        let now = CMTimeGetSeconds(d.exposureDuration)
+        let slow = CMTimeGetSeconds(d.activeVideoMaxFrameDuration) >= 1.0 / 50 ? 1.0 / 50 : 1.0 / 100
+        guard now.isFinite, now > 0 else { return }
+        if flickerBright {
+            // Daylight: shorter than 1/100 is needed, lamps don't matter. Come back when it gets darker.
+            if now < 1.0 / 105 || d.iso <= f.minISO * 1.2 { return }
+            flickerBright = false
+        }
+        // Light needed (shutter × ISO), corrected by what the meter says.
+        let off = Double(d.exposureTargetOffset)
+        let step = d.exposureMode == .custom ? max(min(off * 0.45, 1), -1) : 0
+        let need = now * Double(d.iso) * pow(2, -step)
+        var dur = slow
+        if need / dur < Double(f.minISO) { dur = 1.0 / 100 }
+        if need / dur < Double(f.minISO) * 0.8 {
+            flickerBright = true
+            if d.isExposureModeSupported(.continuousAutoExposure) { d.exposureMode = .continuousAutoExposure }
+            return
+        }
+        if d.exposureMode == .custom && abs(off) < 0.07 && abs(now - dur) < 0.0005 { return }
+        let iso = min(max(Float(need / dur), f.minISO), f.maxISO)
+        d.setExposureModeCustom(duration: CMTime(seconds: dur, preferredTimescale: 1_000_000), iso: iso, completionHandler: nil)
     }
 
     /// Swaps the active camera input. Call inside begin/commitConfiguration.
@@ -662,6 +928,7 @@ final class CameraModel: NSObject, ObservableObject {
         configureLive()
         configureDepth()
         readManualRanges(newDevice)
+        relockColor()
         let flash = newDevice.hasFlash
         DispatchQueue.main.async {
             self.flashSupported = flash
@@ -676,6 +943,7 @@ final class CameraModel: NSObject, ObservableObject {
         let pairs: [(AVCaptureConnection?, Bool)] = [
             (videoOutput.connection(with: .video), front),
             (recordOutput.connection(with: .video), front),
+            (depthOutput.connection(with: .depthData), front),
             (photoOutput.connection(with: .video), front && mirrorFront),
         ]
         for (connection, mirror) in pairs {
@@ -724,7 +992,7 @@ final class CameraModel: NSObject, ObservableObject {
 
     // MARK: Front / back
     func flipCamera() {
-        guard !isRecording else { return }
+        guard !isRecording || dualLive else { return }
         if dualLive {
             guard !dualHolding else { return }
             let swapped = !dualSwapped
@@ -733,7 +1001,10 @@ final class CameraModel: NSObject, ObservableObject {
             return
         }
         position = position == .back ? .front : .back
-        sessionQueue.async { if self.configured { self.setupLenses() } }
+        portraitFocus = nil
+        lock.lock(); _focusAt = nil; _depth = nil; lock.unlock()
+        let mode = captureMode
+        sessionQueue.async { self.switchMode(mode) }
     }
 
     // MARK: Zoom
@@ -804,7 +1075,9 @@ final class CameraModel: NSObject, ObservableObject {
 
         // Which lens: native lenses don't switch while pinching (switching swaps cameras).
         var stop = stops.last(where: { $0.mult <= z + 0.001 }) ?? stops[0]
-        if nativeLensesOnly && pinching, let cur = stops.first(where: { $0.device.uniqueID == device?.uniqueID }) {
+        if (rig != .virtual && pinching) || recordingNow, let cur = stops.last(where: { $0.device.uniqueID == device?.uniqueID && $0.mult <= z + 0.001 })
+            ?? stops.first(where: { $0.device.uniqueID == device?.uniqueID }) {
+            // (Also never in the middle of a recording: another camera would mean a cut.)
             stop = cur
             z = max(z, cur.mult)
         }
@@ -818,7 +1091,13 @@ final class CameraModel: NSObject, ObservableObject {
             lens.begin(from: latestFrame, ratio: ratio)
             session.beginConfiguration()
             attach(stop.device)
+            if captureMode == .video {
+                applyVideoFormat(stop.device)
+                fixConnections()
+                readManualRanges(stop.device)
+            }
             session.commitConfiguration()
+            enableCinematicIfNeeded()
             lens.switched()
             move = .jump
         }
@@ -831,12 +1110,18 @@ final class CameraModel: NSObject, ObservableObject {
         if frameStyle {
             deviceZoom = stop.factor
             crop = z / stop.mult
-        } else if device.isVirtualDevice {
+        } else if device.isVirtualDevice && rig == .virtual {
             deviceZoom = z * oneXFactor
         } else {
             deviceZoom = stop.factor * z / stop.mult
         }
+        if rig != .virtual { oneXFactor = stop.factor / stop.mult }
         deviceZoom = min(max(deviceZoom, device.minAvailableVideoZoomFactor), device.maxAvailableVideoZoomFactor)
+        if isCine, #available(iOS 26.0, *) {
+            let f = device.activeFormat
+            deviceZoom = min(max(deviceZoom, f.videoMinZoomFactorForCinematicVideo), max(f.videoMaxZoomFactorForCinematicVideo, f.videoMinZoomFactorForCinematicVideo))
+            z = deviceZoom * stop.mult / stop.factor
+        }
         do {
             try device.lockForConfiguration()
             moveLens(device, to: deviceZoom, move)
@@ -865,27 +1150,51 @@ final class CameraModel: NSObject, ObservableObject {
 
     // MARK: Dual (both cameras live). sessionQueue.
     private func enterDual() {
-        guard configured, !dualOn, captureMode == .photo, DualCamera.isSupported else { return }
+        guard configured, !dualOn else { return }
+        guard DualCamera.isSupported else {
+            if captureMode == .video { DispatchQueue.main.async { self.dualMode = false; self.toast = L("This iPhone can't film with both cameras") } }
+            return
+        }
+        flickerTimer?.cancel()
+        flickerTimer = nil
         _ = pendingPhotos.wait(timeout: .now() + 3)
         session.stopRunning()
         // Always a fresh one: the normal camera changes the formats in between, and a session with formats
         // that don't allow two cameras refuses to run (this is why Dual only worked the first time).
         let d = DualCamera()
-        d.onFrame = { [weak self] isFront, image in
+        d.onFrame = { [weak self] isFront, image, time in
             guard let self else { return }
             self.lock.lock()
             if isFront { self._dualFront = image } else { self._dualBack = image }
-            if isFront == self._dualFlip { self._frameSerial &+= 1 }
+            let isMain = isFront == self._dualFlip
+            if isMain { self._frameSerial &+= 1 }
+            let small = self._dualFlip ? self._dualBack : self._dualFront
+            let film = self._recording && isMain && self._dualQueued < 3
+            if film { self._dualQueued += 1 }
             self.lock.unlock()
+            guard film else { return }
+            self.videoQueue.async {
+                self.recordDual(main: image, small: small, mainIsFront: isFront, time: time)
+                self.lock.lock(); self._dualQueued -= 1; self.lock.unlock()
+            }
         }
+        d.onAudio = { [weak self] sample in self?.videoQueue.async { self?.collectAudio(sample) } }
         guard d.configure(), d.start(), d.back != nil else {
             d.stop()
             let why = d.problem
             restoreAfterDual()
             session.startRunning()
-            DispatchQueue.main.async { self.toast = LF("Dual live didn't start (%@). Back first, then front.", why) }
+            DispatchQueue.main.async {
+                if self.captureMode == .video {
+                    self.dualMode = false
+                    self.toast = LF("Dual video didn't start (%@)", why)
+                } else {
+                    self.toast = LF("Dual live didn't start (%@). Back first, then front.", why)
+                }
+            }
             return
         }
+        d.setAudio(captureMode == .video)
         dualObserver = NotificationCenter.default.addObserver(
             forName: .AVCaptureSessionRuntimeError, object: d.session, queue: nil
         ) { [weak self] note in
@@ -916,6 +1225,8 @@ final class CameraModel: NSObject, ObservableObject {
             self.dualHold = nil
             self.freezeDual(nil)
             self.isCapturing = false
+            if self.isRecording { self.stopRecording() }
+            if !again && self.captureMode == .video { self.dualMode = false }
             if !again { self.toast = LF("Dual live didn't start (%@). Back first, then front.", "E\(code)") }
         }
         if again { enterDual() }
@@ -947,8 +1258,7 @@ final class CameraModel: NSObject, ObservableObject {
         lock.lock(); _dualOn = false; _dualBack = nil; _dualFront = nil; lock.unlock()
         device = currentInput?.device
         restoreAfterDual()
-        setupLenses()
-        configurePhotoDimensions()
+        switchMode(captureMode)
         if let d = device { readManualRanges(d) }
         session.startRunning()
         let flash = device?.hasFlash ?? false
@@ -960,7 +1270,7 @@ final class CameraModel: NSObject, ObservableObject {
         session.beginConfiguration()
         session.sessionPreset = .high
         session.commitConfiguration()
-        applyCaptureMode(.photo)
+        applyCaptureMode(captureMode)
     }
 
     private func captureDual(recipe: FilmRecipe) {
@@ -1051,21 +1361,28 @@ final class CameraModel: NSObject, ObservableObject {
     /// Tap: focus + expose at a point (continuous), resets lock and bias.
     func focus(at devicePoint: CGPoint) {
         userFocusAt = Date()
+        let byHand = manualISO != nil || manualShutter != nil, focusByHand = manualFocus != nil
         sessionQueue.async {
             guard let device = self.device, (try? device.lockForConfiguration()) != nil else { return }
-            if device.isFocusPointOfInterestSupported {
+            if self.isCine {
+                // Cinematic pulls focus itself; changing the focus mode is forbidden there.
+                if #available(iOS 26.0, *) { device.setCinematicVideoTrackingFocus(at: devicePoint, focusMode: .strong) }
+            } else if device.isFocusPointOfInterestSupported, !focusByHand {
                 device.focusPointOfInterest = devicePoint
                 if device.isFocusModeSupported(.continuousAutoFocus) { device.focusMode = .continuousAutoFocus }
             }
-            if device.isExposurePointOfInterestSupported {
+            let keep = self.colorLockOn || byHand
+            if device.isExposurePointOfInterestSupported, !keep {
                 device.exposurePointOfInterest = devicePoint
-                if device.isExposureModeSupported(.continuousAutoExposure) { device.exposureMode = .continuousAutoExposure }
+                if self.flickerTimer == nil || self.flickerBright, device.isExposureModeSupported(.continuousAutoExposure) {
+                    device.exposureMode = .continuousAutoExposure
+                }
             }
-            device.setExposureTargetBias(0, completionHandler: nil)
+            if !keep { device.setExposureTargetBias(0, completionHandler: nil) }
             device.unlockForConfiguration()
             DispatchQueue.main.async {
                 self.aeafLocked = false
-                self.exposureBias = 0
+                if !keep { self.exposureBias = 0 }
             }
         }
     }
@@ -1074,7 +1391,9 @@ final class CameraModel: NSObject, ObservableObject {
     func lockFocusExposure(at devicePoint: CGPoint) {
         sessionQueue.async {
             guard let device = self.device, (try? device.lockForConfiguration()) != nil else { return }
-            if device.isFocusPointOfInterestSupported {
+            if self.isCine {
+                if #available(iOS 26.0, *) { device.setCinematicVideoFixedFocus(at: devicePoint, focusMode: .strong) }
+            } else if device.isFocusPointOfInterestSupported {
                 device.focusPointOfInterest = devicePoint
                 if device.isFocusModeSupported(.autoFocus) { device.focusMode = .autoFocus }
             }
@@ -1086,11 +1405,26 @@ final class CameraModel: NSObject, ObservableObject {
         }
         sessionQueue.asyncAfter(deadline: .now() + 0.7) {
             guard let device = self.device, (try? device.lockForConfiguration()) != nil else { return }
-            if device.isFocusModeSupported(.locked) { device.focusMode = .locked }
+            if !self.isCine, device.isFocusModeSupported(.locked) { device.focusMode = .locked }
             if device.isExposureModeSupported(.locked) { device.exposureMode = .locked }
             device.unlockForConfiguration()
             DispatchQueue.main.async { self.aeafLocked = true }
         }
+    }
+
+    /// Cinematic: let the camera choose the subject again.
+    func autoCinematicFocus() {
+        sessionQueue.async {
+            guard self.isCine, #available(iOS 26.0, *), let d = self.device, (try? d.lockForConfiguration()) != nil else { return }
+            d.setCinematicVideoTrackingFocus(at: CGPoint(x: 0.5, y: 0.5), focusMode: .weak)
+            d.unlockForConfiguration()
+        }
+    }
+
+    /// Portrait: which spot stays sharp (upright portrait frame, 0…1 from the top-left); nil = automatic.
+    func setPortraitFocus(_ p: CGPoint?) {
+        portraitFocus = p
+        lock.lock(); _focusAt = p; _depthFocus = 0; lock.unlock()
     }
 
     /// Vertical drag: exposure compensation (up = brighter).
@@ -1208,9 +1542,18 @@ final class CameraModel: NSObject, ObservableObject {
     // MARK: Photo / Video mode
     func setCaptureMode(_ mode: CaptureMode) {
         guard !isRecording, mode != captureMode else { return }
-        if dualMode { dualMode = false }
+        if dualMode && !dualLive { dualMode = false }
+        if dualHolding { retakeDual() }
         captureMode = mode
         cancelCountdown()
+        if dualLive {
+            // Both cameras keep running; video only adds the microphone.
+            let go = { self.sessionQueue.async { self.dual?.setAudio(mode == .video) } }
+            if mode == .video && AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined {
+                AVCaptureDevice.requestAccess(for: .audio) { _ in _ = go() }
+            } else { _ = go() }
+            return
+        }
         if mode == .video && AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined {
             AVCaptureDevice.requestAccess(for: .audio) { _ in
                 self.sessionQueue.async { self.switchMode(mode) }
@@ -1222,7 +1565,7 @@ final class CameraModel: NSObject, ObservableObject {
 
     private func reapplyVideoConfig() {
         sessionQueue.async {
-            if self.captureMode == .video && !self.wantsRecordingSnapshot() { self.applyCaptureMode(.video) }
+            if self.captureMode == .video && !self.wantsRecordingSnapshot() { self.switchMode(.video, keepZoom: true) }
         }
     }
 
@@ -1249,7 +1592,10 @@ final class CameraModel: NSObject, ObservableObject {
             if !session.outputs.contains(audioOutput), session.canAddOutput(audioOutput) {
                 session.addOutput(audioOutput)
             }
-            if !session.outputs.contains(recordOutput), session.canAddOutput(recordOutput) {
+            // Cinematic renders every frame itself; one output is enough work.
+            if rig == .cinematic {
+                if session.outputs.contains(recordOutput) { session.removeOutput(recordOutput) }
+            } else if !session.outputs.contains(recordOutput), session.canAddOutput(recordOutput) {
                 session.addOutput(recordOutput)
             }
         } else {
@@ -1271,18 +1617,23 @@ final class CameraModel: NSObject, ObservableObject {
         configureLive()
         configureDepth()
         applyTotalZoom(totalZoom)
+        if mode == .video, let d = device { readManualRanges(d) }
     }
 
     /// Mode change; also swaps between separate lenses (photo) and the seamless multi-camera (video).
-    private func switchMode(_ mode: CaptureMode) {
+    private func switchMode(_ mode: CaptureMode, keepZoom: Bool = false) {
         guard configured, !dualOn else { return }
         _ = pendingPhotos.wait(timeout: .now() + 3)
-        let swap = nativeLensesOnly && currentInput?.device.position == .back
         // One single change of the camera instead of several restarts; the last picture covers it.
         lens.begin(from: latestFrame, ratio: 1)
+        lock.lock(); _depth = nil; lock.unlock()
         session.beginConfiguration()
+        if isCine, #available(iOS 26.0, *) { currentInput?.isCinematicVideoCaptureEnabled = false }
+        removeDepthOutput()
+        rig = wantedRig()
         if mode == .photo { applyCaptureMode(mode) }
-        if swap { setupLenses() } else if mode == .video { applyCaptureMode(mode) }
+        setupLenses(keepZoom: keepZoom)
+        syncMetadata()
         session.commitConfiguration()
         if let d = device {
             if mode == .video {
@@ -1295,15 +1646,37 @@ final class CameraModel: NSObject, ObservableObject {
                 configureLive()
                 configureDepth()
             }
+            readManualRanges(d)
         }
+        enableCinematicIfNeeded()
         applyTotalZoom(totalZoom)
+        updateFlickerLoop()
+        relockColor()
         lens.switched()
+    }
+
+    /// Some configurations only allow Cinematic after the change is through; second try, then give up openly.
+    private func enableCinematicIfNeeded() {
+        guard rig == .cinematic, !isCine, #available(iOS 26.0, *), let input = currentInput else { return }
+        session.beginConfiguration()
+        syncMetadata()
+        if input.isCinematicVideoCaptureSupported { input.isCinematicVideoCaptureEnabled = true }
+        session.commitConfiguration()
+        if isCine { applyAperture(); return }
+        DispatchQueue.main.async {
+            self.toast = L("Cinematic isn't available with this camera")
+            self.bokehVideo = false
+        }
     }
 
     private var videoFormat: AVCaptureDevice.Format?
 
     /// Picks a camera format with the wanted resolution and frame rate (1080p/4K, 24/30/60).
     private func applyVideoFormat(_ d: AVCaptureDevice) {
+        if rig == .cinematic, #available(iOS 26.0, *) {
+            applyCinematicFormat(d)
+            return
+        }
         let fps = Double(cinematic ? 24 : videoFPS)
         let target: (Int32, Int32) = video4K ? (3840, 2160) : (1920, 1080)
         func matches(_ f: AVCaptureDevice.Format, _ size: (Int32, Int32)) -> Bool {
@@ -1333,6 +1706,32 @@ final class CameraModel: NSObject, ObservableObject {
             DispatchQueue.main.async { self.toast = LF("%d fps is not available at this resolution", Int(fps)) }
         }
         d.unlockForConfiguration()
+    }
+
+    @available(iOS 26.0, *)
+    private func applyCinematicFormat(_ d: AVCaptureDevice) {
+        func width(_ f: AVCaptureDevice.Format) -> Int32 { CMVideoFormatDescriptionGetDimensions(f.formatDescription).width }
+        let usable = d.formats.filter { f in
+            let sub = CMFormatDescriptionGetMediaSubType(f.formatDescription)
+            return f.isCinematicVideoCaptureSupported
+                && (sub == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange || sub == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange)
+        }
+        let want: Int32 = video4K ? 3840 : 1920
+        guard let f = usable.first(where: { width($0) == want }) ?? usable.first(where: { width($0) == 1920 }) ?? usable.first,
+              (try? d.lockForConfiguration()) != nil else { return }
+        videoFormat = f
+        d.activeFormat = f
+        var fps = cinematic ? 24.0 : 30.0
+        if let r = f.videoFrameRateRangeForCinematicVideo { fps = min(max(fps, r.minFrameRate), r.maxFrameRate) }
+        let t = CMTime(value: 1000, timescale: CMTimeScale((fps * 1000).rounded()))
+        d.activeVideoMinFrameDuration = t
+        d.activeVideoMaxFrameDuration = t
+        d.unlockForConfiguration()
+        syncMetadata()
+        if let input = currentInput, input.device.uniqueID == d.uniqueID, input.isCinematicVideoCaptureSupported {
+            input.isCinematicVideoCaptureEnabled = true
+            applyAperture()
+        }
     }
 
     private func resetFrameRate(_ d: AVCaptureDevice) {
@@ -1377,7 +1776,18 @@ final class CameraModel: NSObject, ObservableObject {
         guard captureMode == .video, !isRecording, configured else { return }
         isRecording = true
         recordingSeconds = 0
-        let unmirror = position == .front && !mirrorFront
+        lock.lock(); _recording = true; _dualQueued = 0; lock.unlock()
+        startAutoZoom()
+        if clipSeconds > 0 {
+            let work = DispatchWorkItem { [weak self] in
+                self?.stopRecording()
+                UINotificationFeedbackGenerator().notificationOccurred(.success)
+            }
+            clipWork = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + Double(clipSeconds), execute: work)
+        }
+        // Dual: the pictures are mirrored one by one while they are put together.
+        let unmirror = !dualLive && position == .front && !mirrorFront
         // A mirrored picture turns the same way as the screen; only the un-mirrored one turns the other way.
         let angle = unmirror ? outputAngle() : captureAngle
         let now = captureTime(), lookID = look.id
@@ -1399,6 +1809,10 @@ final class CameraModel: NSObject, ObservableObject {
     func stopRecording() {
         guard isRecording else { return }
         isRecording = false
+        lock.lock(); _recording = false; lock.unlock()
+        clipWork?.cancel()
+        clipWork = nil
+        stopAutoZoom()
         recordTimer?.invalidate()
         recordTimer = nil
         let now = captureTime()
@@ -1407,14 +1821,61 @@ final class CameraModel: NSObject, ObservableObject {
             // Stabilised frames arrive late: keep going until the picture reaches this moment.
             self.recordEnd = now
             let started = self.recordStart
-            self.videoQueue.asyncAfter(deadline: .now() + 2.5) {
+            self.videoQueue.asyncAfter(deadline: .now() + (self.dualAudioLive ? 0.3 : 2.5)) {
                 if self.wantsRecording && self.recordStart == started { self.finishRecording() }
             }
         }
     }
 
+    private var dualAudioLive: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return _dualOn
+    }
+
     private func captureTime() -> CMTime {
-        CMClockGetTime(session.synchronizationClock ?? CMClockGetHostTimeClock())
+        let clock = dualAudioLive ? dual?.session.synchronizationClock : session.synchronizationClock
+        return CMClockGetTime(clock ?? CMClockGetHostTimeClock())
+    }
+
+    // MARK: Automatic zoom (A → B while recording)
+    private func startAutoZoom() {
+        guard autoZoom else { return }
+        autoZoomToken += 1
+        let token = autoZoomToken
+        let from = CGFloat(autoZoomFrom), to = CGFloat(autoZoomTo), seconds = CGFloat(max(autoZoomSeconds, 0.5))
+        sessionQueue.async { self.applyTotalZoom(from) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+            guard token == self.autoZoomToken, self.isRecording else { return }
+            self.sessionQueue.async {
+                guard let d = self.device, (try? d.lockForConfiguration()) != nil else { return }
+                let k = to / max(self.totalZoom, 0.01)
+                var target = d.videoZoomFactor * k
+                target = min(max(target, d.minAvailableVideoZoomFactor), d.maxAvailableVideoZoomFactor)
+                if self.isCine, #available(iOS 26.0, *) {
+                    target = min(max(target, d.activeFormat.videoMinZoomFactorForCinematicVideo), d.activeFormat.videoMaxZoomFactorForCinematicVideo)
+                }
+                let octaves = abs(log2(target / max(d.videoZoomFactor, 0.01)))
+                if octaves > 0.01 {
+                    self.rampTarget = target
+                    d.ramp(toVideoZoomFactor: target, withRate: Float(octaves / seconds))
+                }
+                d.unlockForConfiguration()
+                self.totalZoom = to
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + Double(seconds)) {
+                if token == self.autoZoomToken { self.zoomDisplay = to }
+            }
+        }
+    }
+
+    private func stopAutoZoom() {
+        guard autoZoom else { return }
+        autoZoomToken += 1
+        sessionQueue.async {
+            guard let d = self.device, d.isRampingVideoZoom, (try? d.lockForConfiguration()) != nil else { return }
+            d.cancelVideoZoomRamp()
+            d.unlockForConfiguration()
+        }
     }
 
     /// Closes the file and saves it. videoQueue; does nothing when not recording.
@@ -1445,23 +1906,37 @@ final class CameraModel: NSObject, ObservableObject {
     }
 
     // MARK: Shutter
+    /// Hands-free (open palm): a short countdown, then photo or start / stop recording.
+    func palmShutter() {
+        guard countdown == 0, !isCapturing else { return }
+        if captureMode == .video && isRecording { stopRecording(); return }
+        runCountdown(3) { [weak self] in
+            guard let self else { return }
+            if self.captureMode == .video { self.startRecording() } else { self.fire() }
+        }
+    }
+
+    private func runCountdown(_ seconds: Int, then action: @escaping () -> Void) {
+        countdown = seconds
+        countdownTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] t in
+            guard let self else { t.invalidate(); return }
+            self.countdown -= 1
+            if self.countdown <= 0 {
+                t.invalidate()
+                self.countdownTimer = nil
+                action()
+            }
+        }
+    }
+
     func shutter() {
+        if countdown > 0 { cancelCountdown(); return }
         if captureMode == .video {
             if isRecording { stopRecording() } else { startRecording() }
             return
         }
-        if countdown > 0 { cancelCountdown(); return }
         if timerSeconds > 0 {
-            countdown = timerSeconds
-            countdownTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] t in
-                guard let self else { t.invalidate(); return }
-                self.countdown -= 1
-                if self.countdown <= 0 {
-                    t.invalidate()
-                    self.countdownTimer = nil
-                    self.fire()
-                }
-            }
+            runCountdown(timerSeconds) { [weak self] in self?.fire() }
         } else {
             fire()
         }
@@ -1511,7 +1986,8 @@ final class CameraModel: NSObject, ObservableObject {
         let f = d.activeFormat
         let iso = Float(f.minISO)...Float(max(f.maxISO, f.minISO + 1))
         let minS = max(CMTimeGetSeconds(f.minExposureDuration), 1.0 / 16000)
-        let maxS = min(CMTimeGetSeconds(f.maxExposureDuration), 1.0)
+        let frame = CMTimeGetSeconds(d.activeVideoMaxFrameDuration)
+        let maxS = min(CMTimeGetSeconds(f.maxExposureDuration), captureMode == .video && frame.isFinite && frame > 0 ? frame : 1.0)
         let sh = minS...max(maxS, minS * 2)
         let liveI = d.iso, liveS = CMTimeGetSeconds(d.exposureDuration)
         DispatchQueue.main.async {
@@ -1529,7 +2005,7 @@ final class CameraModel: NSObject, ObservableObject {
             guard let d = self.device, (try? d.lockForConfiguration()) != nil else { return }
             defer { d.unlockForConfiguration() }
             if iso == nil && shutter == nil {
-                if d.isExposureModeSupported(.continuousAutoExposure) { d.exposureMode = .continuousAutoExposure }
+                if !self.colorLockOn, self.flickerTimer == nil, d.isExposureModeSupported(.continuousAutoExposure) { d.exposureMode = .continuousAutoExposure }
                 return
             }
             guard d.isExposureModeSupported(.custom) else { return }
@@ -1538,6 +2014,9 @@ final class CameraModel: NSObject, ObservableObject {
             var dur = shutter.map { CMTime(seconds: $0, preferredTimescale: 1_000_000) } ?? d.exposureDuration
             if CMTimeCompare(dur, f.minExposureDuration) < 0 { dur = f.minExposureDuration }
             if CMTimeCompare(dur, f.maxExposureDuration) > 0 { dur = f.maxExposureDuration }
+            // Video: longer than one frame would lower the frame rate.
+            if self.captureMode == .video, d.activeVideoMaxFrameDuration.isValid,
+               CMTimeCompare(dur, d.activeVideoMaxFrameDuration) > 0 { dur = d.activeVideoMaxFrameDuration }
             d.setExposureModeCustom(duration: dur, iso: useISO, completionHandler: nil)
         }
     }
@@ -1548,7 +2027,7 @@ final class CameraModel: NSObject, ObservableObject {
             guard let d = self.device, (try? d.lockForConfiguration()) != nil else { return }
             defer { d.unlockForConfiguration() }
             guard let k else {
-                if d.isWhiteBalanceModeSupported(.continuousAutoWhiteBalance) { d.whiteBalanceMode = .continuousAutoWhiteBalance }
+                if !self.colorLockOn, d.isWhiteBalanceModeSupported(.continuousAutoWhiteBalance) { d.whiteBalanceMode = .continuousAutoWhiteBalance }
                 return
             }
             guard d.isLockingWhiteBalanceWithCustomDeviceGainsSupported else { return }
@@ -1564,7 +2043,7 @@ final class CameraModel: NSObject, ObservableObject {
     private func applyManualFocus() {
         let lens = manualFocus
         sessionQueue.async {
-            guard let d = self.device, (try? d.lockForConfiguration()) != nil else { return }
+            guard !self.isCine, let d = self.device, (try? d.lockForConfiguration()) != nil else { return }
             defer { d.unlockForConfiguration() }
             if let lens, d.isLockingFocusWithCustomLensPositionSupported {
                 d.setFocusModeLocked(lensPosition: min(max(lens, 0), 1), completionHandler: nil)
@@ -1586,7 +2065,27 @@ final class CameraModel: NSObject, ObservableObject {
         if photoOutput.isPortraitEffectsMatteDeliveryEnabled != matte {
             photoOutput.isPortraitEffectsMatteDeliveryEnabled = matte
         }
+        // Live depth for the blur in the viewfinder.
+        if want && !isCine {
+            if !session.outputs.contains(depthOutput), session.canAddOutput(depthOutput) {
+                session.beginConfiguration()
+                session.addOutput(depthOutput)
+                session.commitConfiguration()
+                fixConnections()
+            }
+        } else {
+            removeDepthOutput()
+        }
         DispatchQueue.main.async { self.depthSupported = supported }
+    }
+
+    private func removeDepthOutput() {
+        if session.outputs.contains(depthOutput) {
+            session.beginConfiguration()
+            session.removeOutput(depthOutput)
+            session.commitConfiguration()
+        }
+        lock.lock(); _depth = nil; _depthFocus = 0; lock.unlock()
     }
 
     private func configureLive() {
@@ -1728,7 +2227,13 @@ final class CameraModel: NSObject, ObservableObject {
         if landscape, let a = aspect { aspect = 1 / a }
         var shotSettings = settings
         if portraitMode && depthSupported && !burst && !dualLive {
-            if shotSettings.portraitBlur < 0.01 { shotSettings.portraitBlur = 0.6 }
+            shotSettings.portraitBlur = Portrait.amount(fNumber: aperture)
+            if let p = portraitFocus {
+                var q = FramingCoach.toUpright(p, angle: captureAngle)
+                if position == .front && !mirrorFront { q.x = 1 - q.x }
+                shotSettings.focusX = Double(q.x)
+                shotSettings.focusY = Double(q.y)
+            }
         } else {
             shotSettings.portraitBlur = 0
         }
@@ -1863,9 +2368,7 @@ final class CameraModel: NSObject, ObservableObject {
 extension CameraModel: AVCaptureVideoDataOutputSampleBufferDelegate, AVCaptureAudioDataOutputSampleBufferDelegate {
     func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
         if output === audioOutput {
-            guard wantsRecording else { return }
-            let t = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
-            if t >= recordStart && (recordEnd.map { t < $0 } ?? true) { pendingAudio.append(sampleBuffer) }
+            collectAudio(sampleBuffer)
             return
         }
         guard let buffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
@@ -1880,8 +2383,36 @@ extension CameraModel: AVCaptureVideoDataOutputSampleBufferDelegate, AVCaptureAu
         lock.unlock()
 
         guard wantsRecording, separate == (output === recordOutput) else { return }
-        let time = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
-        guard time >= recordStart else { return }
+        let audio = audioInput != nil
+            ? audioOutput.recommendedAudioSettingsForAssetWriter(writingTo: .mov) as? [String: Any] : nil
+        film(image, at: CMSampleBufferGetPresentationTimeStamp(sampleBuffer), audio: audio)
+    }
+
+    private func collectAudio(_ sample: CMSampleBuffer) {
+        guard wantsRecording else { return }
+        let t = CMSampleBufferGetPresentationTimeStamp(sample)
+        if t >= recordStart && (recordEnd.map { t < $0 } ?? true) { pendingAudio.append(sample) }
+    }
+
+    /// Dual video: both pictures put together like in the viewfinder, then filmed as one. videoQueue.
+    private func recordDual(main: CIImage, small: CIImage?, mainIsFront: Bool, time: CMTime) {
+        guard wantsRecording, time >= recordStart else { return }
+        var big = RecipeRenderer.normalized(main), inset = small.map(RecipeRenderer.normalized)
+        if !mirrorFront {
+            // Un-mirror the front picture; held sideways that is the other axis.
+            let sideways = recordAngle == 0 || recordAngle == 180
+            let flip = CGAffineTransform(scaleX: sideways ? 1 : -1, y: sideways ? -1 : 1)
+            if mainIsFront { big = RecipeRenderer.normalized(big.transformed(by: flip)) }
+            else { inset = inset.map { RecipeRenderer.normalized($0.transformed(by: flip)) } }
+        }
+        big = RecipeRenderer.crop(big, aspect: 9.0 / 16.0)
+        if let inset { big = DualComposer.compose(back: big, front: inset) }
+        film(big, at: time, audio: dual?.audioSettings)
+    }
+
+    /// One upright portrait picture → filtered → file. videoQueue.
+    private func film(_ image: CIImage, at time: CMTime, audio: [String: Any]?) {
+        guard wantsRecording, time >= recordStart else { return }
         if let end = recordEnd, time >= end { finishRecording(); return }
 
         // Frames arrive portrait (90°). Rotate to how the phone was held when recording started.
@@ -1905,9 +2436,6 @@ extension CameraModel: AVCaptureVideoDataOutputSampleBufferDelegate, AVCaptureAu
         if recorder == nil {
             let w = Int(frame.extent.width) & ~1
             let h = Int(frame.extent.height) & ~1
-            let audio = audioInput != nil
-                ? audioOutput.recommendedAudioSettingsForAssetWriter(writingTo: .mov) as? [String: Any]
-                : nil
             recorder = FilmRecorder(width: w, height: h, audioSettings: audio, context: videoContext)
             if recorder == nil {
                 wantsRecording = false
@@ -1946,7 +2474,8 @@ extension CameraModel: AVCaptureMetadataOutputObjectsDelegate {
                 locked = self.aeafLocked
                 manual = self.manualISO != nil || self.manualShutter != nil
             }
-            guard !locked, !manual, (try? d.lockForConfiguration()) != nil else { return }
+            guard !locked, !manual, !self.colorLockOn, !self.isCine, self.flickerTimer == nil,
+                  (try? d.lockForConfiguration()) != nil else { return }
             if d.isExposurePointOfInterestSupported, d.isExposureModeSupported(.continuousAutoExposure) {
                 d.exposurePointOfInterest = p
                 d.exposureMode = .continuousAutoExposure
@@ -1957,6 +2486,23 @@ extension CameraModel: AVCaptureMetadataOutputObjectsDelegate {
             }
             d.unlockForConfiguration()
         }
+    }
+}
+
+// MARK: Live depth (Portrait viewfinder)
+extension CameraModel: AVCaptureDepthDataOutputDelegate {
+    func depthDataOutput(_ output: AVCaptureDepthDataOutput, didOutput depthData: AVDepthData,
+                         timestamp: CMTime, connection: AVCaptureConnection) {
+        let map = Portrait.Depth(depthData, orientation: nil, front: position == .front)
+        lock.lock()
+        let at = _focusAt, before = _depthFocus
+        lock.unlock()
+        guard let focus = map.disparity(at: at) else { return }
+        lock.lock()
+        _depth = map.image
+        // Glides to a new distance like a focus pull.
+        _depthFocus = before == 0 ? focus : before + (focus - before) * 0.35
+        lock.unlock()
     }
 }
 

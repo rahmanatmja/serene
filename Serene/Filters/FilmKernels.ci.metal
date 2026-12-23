@@ -89,6 +89,52 @@ namespace coreimage {
         return float4(mix(base.rgb, tint, k * 0.9), base.a);
     }
 
+    /// Portrait: how blurred a point is, from its disparity (1 / distance). 0.5 = sharp, > 0.5 behind, < 0.5 in front.
+    float4 serene_coc(sample_t d, float focus, float amount) {
+        float x = (focus - d.r) / max(focus, 0.35);
+        float m = clamp((abs(x) - 0.07) * 1.5, 0.0, 1.0) * amount;
+        float v = 0.5 + 0.5 * sign(x) * m;
+        return float4(v, v, v, 1.0);
+    }
+
+    /// Keeps the person matte sharp.
+    float4 serene_cocmatte(sample_t coc, sample_t matte) {
+        float v = mix(coc.r, 0.5, smoothstep(0.35, 0.75, matte.r));
+        return float4(v, v, v, 1.0);
+    }
+
+    /// Lens blur: a disc of samples as wide as the blur of what they come from.
+    /// Sharp things never smear into the background, and the background never creeps over a sharp edge.
+    float4 serene_bokeh(sampler src, sampler coc, float R, float taps, destination dest) {
+        float2 p = dest.coord();
+        float4 base = src.sample(src.transform(p));
+        float c0 = (coc.sample(coc.transform(p)).r - 0.5) * 2.0;
+        float r0 = abs(c0) * R;
+        float3 sum = base.rgb;
+        float total = 1.0;
+        int n = int(taps);
+        for (int i = 0; i < n; i++) {
+            float r = sqrt((float(i) + 0.5) / taps) * R;
+            float a = float(i) * 2.39996323;
+            float2 q = p + float2(cos(a), sin(a)) * r;
+            float c1 = (coc.sample(coc.transform(q)).r - 0.5) * 2.0;
+            float r1 = abs(c1) * R;
+            if (c1 > c0) { r1 = min(r1, r0); }     // it is further away than this point
+            float3 s = src.sample(src.transform(q)).rgb;
+            float w = smoothstep(r - 1.0, r + 1.0, r1);
+            w *= 1.0 + 5.0 * smoothstep(0.75, 1.0, dot(s, float3(0.2126, 0.7152, 0.0722)));   // lamps become discs
+            sum += s * w;
+            total += w;
+        }
+        return float4(sum / total, base.a);
+    }
+
+    /// Sharp where in focus, blurred elsewhere (the blur is computed at a lower resolution).
+    float4 serene_bokehmix(sample_t sharp, sample_t blurred, sample_t coc, float R) {
+        float r = abs(coc.r - 0.5) * 2.0 * R;
+        return float4(mix(sharp.rgb, blurred.rgb, smoothstep(0.4, 2.0, r)), sharp.a);
+    }
+
     /// Running average for night mode: a + (b - a) * t.
     float4 serene_lerp(sample_t a, sample_t b, float t) {
         return float4(mix(a.rgb, b.rgb, t), 1.0);

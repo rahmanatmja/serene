@@ -11,7 +11,14 @@ final class DualCamera: NSObject {
     private(set) var back: AVCaptureDevice?
     private(set) var front: AVCaptureDevice?
     /// Called for every frame (upright portrait; the front one mirrored like a mirror).
-    var onFrame: ((_ isFront: Bool, _ image: CIImage) -> Void)?
+    var onFrame: ((_ isFront: Bool, _ image: CIImage, _ time: CMTime) -> Void)?
+    /// Microphone (video only).
+    var onAudio: ((CMSampleBuffer) -> Void)?
+    private let audioOutput = AVCaptureAudioDataOutput()
+    private var audioInput: AVCaptureDeviceInput?
+    var audioSettings: [String: Any]? {
+        audioInput == nil ? nil : audioOutput.recommendedAudioSettingsForAssetWriter(writingTo: .mov) as? [String: Any]
+    }
 
     private let backVideo = AVCaptureVideoDataOutput()
     private let frontVideo = AVCaptureVideoDataOutput()
@@ -85,6 +92,38 @@ final class DualCamera: NSObject {
         front = f
         ready = true
         return true
+    }
+
+    /// Microphone on for video, off for photos (no orange dot then).
+    func setAudio(_ on: Bool) {
+        if !on {
+            guard let i = audioInput else { return }
+            session.beginConfiguration()
+            session.removeOutput(audioOutput)
+            session.removeInput(i)
+            session.commitConfiguration()
+            audioInput = nil
+            return
+        }
+        guard audioInput == nil, AVCaptureDevice.authorizationStatus(for: .audio) == .authorized,
+              let mic = AVCaptureDevice.default(for: .audio), let i = try? AVCaptureDeviceInput(device: mic) else { return }
+        session.beginConfiguration()
+        defer { session.commitConfiguration() }
+        guard session.canAddInput(i) else { return }
+        session.addInputWithNoConnections(i)
+        audioOutput.setSampleBufferDelegate(self, queue: queue)
+        guard session.canAddOutput(audioOutput), let port = i.ports.first(where: { $0.mediaType == .audio }) else {
+            session.removeInput(i); return
+        }
+        session.addOutputWithNoConnections(audioOutput)
+        let c = AVCaptureConnection(inputPorts: [port], output: audioOutput)
+        guard session.canAddConnection(c) else {
+            session.removeOutput(audioOutput)
+            session.removeInput(i)
+            return
+        }
+        session.addConnection(c)
+        audioInput = i
     }
 
     private func resize(_ b: AVCaptureDevice, _ f: AVCaptureDevice, _ backWidth: Int32, _ frontWidth: Int32) {
@@ -222,14 +261,15 @@ final class DualCamera: NSObject {
     }
 }
 
-extension DualCamera: AVCaptureVideoDataOutputSampleBufferDelegate, AVCapturePhotoCaptureDelegate {
+extension DualCamera: AVCaptureVideoDataOutputSampleBufferDelegate, AVCaptureAudioDataOutputSampleBufferDelegate, AVCapturePhotoCaptureDelegate {
     func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
+        if output === audioOutput { onAudio?(sampleBuffer); return }
         guard let b = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
         let image = CIImage(cvPixelBuffer: b), isFront = output === frontVideo
         frameLock.lock()
         if isFront { lastFront = image } else { lastBack = image }
         frameLock.unlock()
-        onFrame?(isFront, image)
+        onFrame?(isFront, image, CMSampleBufferGetPresentationTimeStamp(sampleBuffer))
     }
 
     func photoOutput(_ output: AVCapturePhotoOutput, didFinishProcessingPhoto photo: AVCapturePhoto, error: Error?) {

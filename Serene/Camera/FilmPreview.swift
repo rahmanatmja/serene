@@ -59,11 +59,15 @@ struct FilmPreview: UIViewRepresentable {
             // Aspect-fill: scale first, so the filters run at screen resolution.
             let e = frame.extent
             let s = max(target.width / e.width, target.height / e.height)
-            var img = frame.transformed(by: CGAffineTransform(scaleX: s, y: s))
-            img = img.transformed(by: CGAffineTransform(
-                translationX: (target.width - img.extent.width) / 2 - img.extent.minX,
-                y: (target.height - img.extent.height) / 2 - img.extent.minY))
-            img = img.cropped(to: CGRect(origin: .zero, size: target))
+            let place = CGAffineTransform(translationX: -e.midX, y: -e.midY)
+                .concatenating(CGAffineTransform(scaleX: s, y: s))
+                .concatenating(CGAffineTransform(translationX: target.width / 2, y: target.height / 2))
+            var img = frame.transformed(by: place).cropped(to: CGRect(origin: .zero, size: target))
+            // Portrait: the background blur you will get.
+            if !changingLens, camera.portraitMode, camera.captureMode == .photo, let p = camera.portraitPreview {
+                let depth = Portrait.fit(p.depth, to: e).transformed(by: place).cropped(to: CGRect(origin: .zero, size: target))
+                img = Portrait.live(img, depth: depth, focus: p.focus, amount: p.amount)
+            }
 
             if let inset = camera.dualInset { img = DualComposer.compose(back: img, front: inset) }
             lastSerial = serial

@@ -21,6 +21,8 @@ struct FilmSettings: Codable, Equatable {
     var scratches: Double = 0       // 0...1
     var filmBurn: Double = 0        // 0...1   orange burn from a frame edge
     var portraitBlur: Double = 0    // 0...1   background blur (photos with depth only)
+    var focusX: Double = -1         // what stays sharp (upright photo, 0...1 from the top-left); -1 = automatic
+    var focusY: Double = -1
     // Editor tools (v1.6)
     var highlights: Double = 0      // -1...1  negative = recover
     var shadows: Double = 0         // -1...1  positive = lift
@@ -58,6 +60,8 @@ extension FilmSettings {
         scratches = try c.decodeIfPresent(Double.self, forKey: .scratches) ?? d.scratches
         filmBurn = try c.decodeIfPresent(Double.self, forKey: .filmBurn) ?? d.filmBurn
         portraitBlur = try c.decodeIfPresent(Double.self, forKey: .portraitBlur) ?? d.portraitBlur
+        focusX = try c.decodeIfPresent(Double.self, forKey: .focusX) ?? d.focusX
+        focusY = try c.decodeIfPresent(Double.self, forKey: .focusY) ?? d.focusY
         highlights = try c.decodeIfPresent(Double.self, forKey: .highlights) ?? d.highlights
         shadows = try c.decodeIfPresent(Double.self, forKey: .shadows) ?? d.shadows
         clarity = try c.decodeIfPresent(Double.self, forKey: .clarity) ?? d.clarity

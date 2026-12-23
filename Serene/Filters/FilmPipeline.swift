@@ -211,6 +211,13 @@ enum FilmKernels {
     static let lerp = load("serene_lerp")
     static let hsl = load("serene_hsl")
     static let split = load("serene_split")
+    static let coc = load("serene_coc")
+    static let cocMatte = load("serene_cocmatte")
+    static let bokehMix = load("serene_bokehmix")
+    static let bokeh: CIKernel? = {
+        guard let lib = library else { return nil }
+        return try? CIKernel(functionName: "serene_bokeh", fromMetalLibraryData: lib)
+    }()
     static let peaking: CIKernel? = {
         guard let lib = library else { return nil }
         return try? CIKernel(functionName: "serene_peaking", fromMetalLibraryData: lib)

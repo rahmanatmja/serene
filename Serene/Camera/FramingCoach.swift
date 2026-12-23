@@ -288,7 +288,7 @@ final class FramingCoach: ObservableObject {
     }
 
     /// The reverse of `toScreen`, for one point.
-    private static func toUpright(_ p: CGPoint, angle: CGFloat) -> CGPoint {
+    static func toUpright(_ p: CGPoint, angle: CGFloat) -> CGPoint {
         switch angle {
         case 0: return CGPoint(x: p.y, y: 1 - p.x)
         case 180: return CGPoint(x: 1 - p.y, y: p.x)
