@@ -19,10 +19,6 @@ struct CameraScreen: View {
     @AppStorage("showGrid") private var showGrid = false
     @AppStorage("showLevel") private var showLevel = false
 
-    @AppStorage("showReels") private var showReels = false
-    @AppStorage("palmShutter") private var palmShutter = false
-    @State private var palm = PalmTrigger()
-
     @State private var flash = false
     @State private var focusPoint: CGPoint?
     @State private var focusToken = 0
@@ -155,10 +151,7 @@ struct CameraScreen: View {
         .onAppear {
             camera.start()
             if showLevel { level.start() }
-            palm.set(palmShutter, camera: camera)
         }
-        .onChange(of: palmShutter) { _, on in palm.set(on, camera: camera) }
-        .onChange(of: showGallery) { _, open in palm.set(palmShutter && !open, camera: camera) }
         .onChange(of: camera.apertureActive) { _, on in if !on && tray == .aperture { tray = nil } }
         .onChange(of: showLevel) { _, on in if on { level.start() } else { level.stop() } }
         .onChange(of: scenePhase) { _, phase in
@@ -290,9 +283,6 @@ struct CameraScreen: View {
                         .position(x: (frame ?? CGRect(origin: .zero, size: size)).midX,
                                   y: (frame ?? CGRect(origin: .zero, size: size)).midY)
                 }
-                if showReels && (camera.captureMode == .video || camera.ratio == .r9x16) && !camera.fullLayout && !showLooks {
-                    ReelsOverlay()
-                }
                 if bottomInset > 20 {
                     // The card continues behind the controls: darken it, all the way to its edge.
                     LinearGradient(stops: [.init(color: .clear, location: 0),
@@ -347,7 +337,7 @@ struct CameraScreen: View {
                                    showBias: draggingExposure)
                 }
 
-                if camera.isZooming && (camera.zoomStyle == .full || camera.captureMode == .video) {
+                if camera.isZooming && (camera.zoomStyle == .full || camera.moonMode || camera.captureMode == .video) {
                     Text("\(camera.focalLength)mm")
                         .font(.system(size: 15, weight: .bold).monospacedDigit())
                         .foregroundStyle(.white)
@@ -395,7 +385,7 @@ struct CameraScreen: View {
 
     /// The crop frame (ratio / full-screen shape + digital zoom), in Frame zoom style.
     private func frameRect(in size: CGSize) -> CGRect? {
-        guard camera.captureMode == .photo, camera.zoomStyle == .frame, camera.border == nil,
+        guard camera.captureMode == .photo, camera.zoomStyle == .frame, !camera.moonMode, camera.border == nil,
               camera.cropFactor >= 1.01 else { return nil }
         // Only digital zoom (35, 50, pinch) shows a frame; real lenses (13, 24, 77) fill the card.
         let w = size.width / camera.cropFactor
@@ -415,11 +405,10 @@ struct CameraScreen: View {
                     }
                     if camera.doubleExposure { badge(camera.firstExposure == nil ? L("DOUBLE 1/2") : L("DOUBLE 2/2")) }
                     if camera.highRes && camera.captureMode == .photo && !camera.portraitMode { badge("48MP", dim: true) }
-                    if camera.nightMode && camera.captureMode == .photo { badge(L("NIGHT"), dim: true) }
-                    if camera.dualMode && camera.captureMode == .photo { badge(L("DUAL"), dim: true) }
-                    if camera.portraitMode && camera.depthSupported && camera.captureMode == .photo { badge(L("PORTRAIT"), dim: true) }
+                    if camera.moonMode {
+                        badge(camera.moonFound ? L("MOON READY") : L("AIM AT THE MOON"), dim: !camera.moonFound)
+                    }
                     if camera.captureMode == .video {
-                        if camera.bokehVideo { badge(L("CINEMATIC"), dim: true) }
                         if camera.antiFlicker { badge("50 Hz", dim: true) }
                         if camera.clipSeconds > 0 { badge(LF("CLIP %d s", camera.clipSeconds), dim: true) }
                         if camera.autoZoom { badge(L("AUTO ZOOM"), dim: true) }
@@ -772,7 +761,8 @@ struct CameraScreen: View {
         focusPoint = p
         focusToken += 1
         let device = devicePoint(p, in: size)
-        if camera.portraitMode && camera.captureMode == .photo { camera.setPortraitFocus(framePoint(p, in: size)) }
+        if camera.moonMode { focusPoint = nil; return }
+        if camera.apertureActive { camera.setPortraitFocus(framePoint(p, in: size)) }
         if lock { camera.lockFocusExposure(at: device) } else { camera.focus(at: device) }
         scheduleFocusHide()
     }
@@ -850,23 +840,12 @@ struct CameraScreen: View {
         }
     }
 
-    /// Photo / Video, under the shutter.
+    /// All modes, under the shutter: swipe or tap.
     private var modeSwitch: some View {
-        HStack(spacing: 22) {
-            ForEach([CaptureMode.photo, .video], id: \.self) { m in
-                Button {
-                    guard !camera.isRecording, camera.captureMode != m else { return }
-                    UISelectionFeedbackGenerator().selectionChanged()
-                    tray = nil
-                    camera.setCaptureMode(m)
-                } label: {
-                    Text(m == .photo ? L("PHOTO") : L("VIDEO"))
-                        .font(.system(size: 12, weight: .bold))
-                        .kerning(1)
-                        .foregroundStyle(camera.captureMode == m ? Color.yellow : .white.opacity(0.55))
-                }
-                .buttonStyle(.plain)
-            }
+        ModeStrip(modes: ShootMode.available, selected: camera.shootMode, locked: camera.isRecording || camera.isCapturing) { m in
+            tray = nil
+            coach.stop()
+            camera.setMode(m)
         }
     }
 

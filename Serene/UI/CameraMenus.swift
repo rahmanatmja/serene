@@ -9,9 +9,9 @@ struct MorePopover: View {
     var openSettings: () -> Void
 
     private var modeActive: Bool {
-        camera.dualMode || camera.manualMode || camera.colorLock || (camera.captureMode == .photo
-            ? camera.nightMode || camera.portraitMode || RollStore.shared.active != nil
-            : camera.bokehVideo || camera.antiFlicker || camera.autoZoom || camera.clipSeconds > 0)
+        camera.manualMode || camera.colorLock || (camera.captureMode == .photo
+            ? RollStore.shared.active != nil
+            : camera.antiFlicker || camera.autoZoom || camera.clipSeconds > 0)
     }
 
     var body: some View {
@@ -33,7 +33,7 @@ struct MorePopover: View {
                 if camera.captureMode == .photo {
                     round("crop", L("Ratio & frame"), on: false, action: openRatio)
                 }
-                round("sparkles", L("Modes"), on: modeActive, action: openModes)
+                round("sparkles", L("Options"), on: modeActive, action: openModes)
                 round("gearshape.fill", L("Settings"), on: false, action: openSettings)
             }
             if camera.captureMode == .photo {
@@ -274,13 +274,11 @@ struct BorderThumb: View {
 struct ModeSheet: View {
     @ObservedObject var camera: CameraModel
     var openRoll: () -> Void
-    @AppStorage("showReels") private var showReels = false
-    @AppStorage("palmShutter") private var palmShutter = false
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
-                Text(L("Modes")).font(.system(size: 20, weight: .semibold)).padding(.bottom, 4)
+                Text(L("Options")).font(.system(size: 20, weight: .semibold)).padding(.bottom, 4)
                 if camera.captureMode == .photo { photoModes } else { videoModes }
                 sharedModes
             }
@@ -293,10 +291,10 @@ struct ModeSheet: View {
 
     @ViewBuilder
     private var photoModes: some View {
-        row("person.and.background.dotted", L("Portrait"), L("Live background blur by distance. Tap what should be sharp, ƒ sets the strength."),
-            on: camera.portraitMode) { camera.portraitMode.toggle() }
-        row("moon.stars", L("Night"), L("Several shots merged into one cleaner photo. Hold still."),
-            on: camera.nightMode) { camera.nightMode.toggle() }
+        if camera.moonMode {
+            row("cloud.moon", L("Clouds"), L("One longer photo as well, so the clouds around the moon show."),
+                on: camera.moonClouds) { camera.moonClouds.toggle() }
+        }
         row("film", L("Film roll"),
             RollStore.shared.active.map { LF("%d of %d shots taken", $0.shots.count, $0.size) }
                 ?? L("Photos stay hidden until the roll is developed."),
@@ -305,10 +303,6 @@ struct ModeSheet: View {
 
     @ViewBuilder
     private var videoModes: some View {
-        if CameraModel.bokehVideoAvailable && !camera.dualMode {
-            row("camera.aperture", L("Cinematic"), L("Blurred background while filming. Tap to move the focus, ƒ sets the strength."),
-                on: camera.bokehVideo) { camera.bokehVideo.toggle() }
-        }
         if !camera.dualMode {
             row("lightbulb.led", L("Anti-flicker"), L("No bands or flicker under cafe LED lamps (50 Hz)."),
                 on: camera.antiFlicker) { camera.antiFlicker.toggle() }
@@ -330,19 +324,11 @@ struct ModeSheet: View {
 
     @ViewBuilder
     private var sharedModes: some View {
-        if camera.position == .back || camera.dualMode {
-            row("person.crop.rectangle.stack", L("Dual"), L("Back and front camera together. Tap the small picture to swap."),
-                on: camera.dualMode) { camera.dualMode.toggle() }
-            if camera.dualMode && camera.captureMode == .photo { dualOptions }
-        }
+        if camera.dualMode && camera.captureMode == .photo { dualOptions }
         row("dial.medium", L("Manual"), L("Set ISO, shutter, white balance and focus yourself."),
             on: camera.manualMode) { camera.manualMode.toggle() }
         row("lock.circle", L("Colour lock"), L("Keeps brightness and white balance the same between shots and clips."),
             on: camera.colorLock) { camera.colorLock.toggle() }
-        row("rectangle.portrait.arrowtriangle.2.outward", L("Reels guide"), L("Shows what Reels and TikTok cover in 9:16."),
-            on: showReels) { showReels.toggle() }
-        row("hand.raised", L("Palm shutter"), L("Hold up an open hand: 3 seconds, then it shoots."),
-            on: palmShutter) { palmShutter.toggle() }
     }
 
     private var zoomOptions: some View {

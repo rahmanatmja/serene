@@ -58,15 +58,17 @@ struct FilmPreview: UIViewRepresentable {
             let frame = changingLens ? camera.lens.image(latest: latest) : latest
             // Aspect-fill: scale first, so the filters run at screen resolution.
             let e = frame.extent
-            let s = max(target.width / e.width, target.height / e.height)
+            var s = max(target.width / e.width, target.height / e.height)
+            // Moon: the viewfinder is a magnifier.
+            if camera.moonMode && camera.captureMode == .photo { s *= camera.cropFactor }
             let place = CGAffineTransform(translationX: -e.midX, y: -e.midY)
                 .concatenating(CGAffineTransform(scaleX: s, y: s))
                 .concatenating(CGAffineTransform(translationX: target.width / 2, y: target.height / 2))
             var img = frame.transformed(by: place).cropped(to: CGRect(origin: .zero, size: target))
             // Portrait: the background blur you will get.
-            if !changingLens, camera.portraitMode, camera.captureMode == .photo, let p = camera.portraitPreview {
-                let depth = Portrait.fit(p.depth, to: e).transformed(by: place).cropped(to: CGRect(origin: .zero, size: target))
-                img = Portrait.live(img, depth: depth, focus: p.focus, amount: p.amount)
+            if !changingLens, let p = camera.portraitPreview {
+                let depth = Portrait.fit(p.image, to: e).transformed(by: place).cropped(to: CGRect(origin: .zero, size: target))
+                img = Portrait.live(img, depth: depth, cells: Int(CGFloat(p.cells) * target.width / (e.width * s)), focus: p.focus, scale: p.scale, amount: p.amount)
             }
 
             if let inset = camera.dualInset { img = DualComposer.compose(back: img, front: inset) }

@@ -31,6 +31,7 @@ struct CoachOverlay: View {
                     .allowsHitTesting(false)
             }
             VStack(spacing: 8) {
+                if coach.phase == .choosing { chooser }
                 if let a = coach.advice { adviceCard(a) }
                 if !coach.hint.isEmpty {
                 HStack(spacing: 8) {
@@ -76,6 +77,35 @@ struct CoachOverlay: View {
 }
 
 extension CoachOverlay {
+    private var chooser: some View {
+        VStack(spacing: 8) {
+            HStack(spacing: 8) {
+                choice(L("Ask Gemini"), "sparkles", main: true) { coach.choose(gemini: true) }
+                choice(L("On the iPhone"), "iphone", main: false) { coach.choose(gemini: false) }
+            }
+            Text(L("Gemini gets one picture and uses one of today's requests."))
+                .font(.system(size: 11, weight: .medium)).foregroundStyle(.white.opacity(0.75))
+                .multilineTextAlignment(.center)
+        }
+        .padding(12)
+        .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(.black.opacity(0.62)))
+        .padding(.horizontal, 14)
+    }
+
+    private func choice(_ title: String, _ icon: String, main: Bool, _ action: @escaping () -> Void) -> some View {
+        Button {
+            UISelectionFeedbackGenerator().selectionChanged()
+            action()
+        } label: {
+            Label(title, systemImage: icon)
+                .font(.system(size: 14, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.8)
+                .foregroundStyle(main ? Color.black : .white)
+                .padding(.horizontal, 14).frame(height: 40)
+                .background(Capsule().fill(main ? Color.yellow : .white.opacity(0.18)))
+        }
+        .buttonStyle(.plain)
+    }
+
     private func adviceCard(_ a: FramingAdvice) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .top, spacing: 8) {

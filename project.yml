@@ -7,8 +7,8 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "1.9.4"
-    CURRENT_PROJECT_VERSION: "27"
+    MARKETING_VERSION: "1.9.5"
+    CURRENT_PROJECT_VERSION: "28"
 targets:
   Serene:
     type: application

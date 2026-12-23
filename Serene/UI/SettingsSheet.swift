@@ -49,6 +49,7 @@ struct SettingsSheet: View {
                     Toggle(L("Automatic macro"), isOn: $camera.macroEnabled)
                         .disabled(camera.nativeLensesOnly)
                     Toggle(L("Native lenses only"), isOn: $camera.nativeLensesOnly)
+                    Toggle(L("Real lenses in video (13, 24, 77)"), isOn: $camera.nativeVideo)
                     Toggle(L("Mirror front camera"), isOn: $camera.mirrorFront)
                     Toggle(L("Remember Adjust per look"), isOn: $camera.rememberAdjust)
                     Toggle(L("Save location (for the map)"), isOn: $saveLocation)

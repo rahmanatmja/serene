@@ -7,7 +7,7 @@ import Vision
 /// "Help me frame": looks at the viewfinder once, picks the best crop in it, then follows the subject
 /// and tells you how to move until the shot matches. Runs fully on the phone (Vision).
 final class FramingCoach: ObservableObject {
-    enum Phase: Equatable { case off, analysing, guiding, aligned }
+    enum Phase: Equatable { case off, choosing, analysing, guiding, aligned }
 
     @Published private(set) var phase: Phase = .off
     /// Suggested framing inside the visible picture, 0…1 from its top-left corner.
@@ -58,7 +58,20 @@ final class FramingCoach: ObservableObject {
     }
 
     func toggle(_ camera: CameraModel) {
-        if phase != .off { stop() } else if GeminiKey.enabled { ask(camera) } else { start(camera) }
+        if phase != .off { stop(); return }
+        guard GeminiKey.enabled else { start(camera); return }
+        // Nothing leaves the phone before you choose it.
+        self.camera = camera
+        run += 1
+        hint = ""
+        phase = .choosing
+        let id = run
+        DispatchQueue.main.asyncAfter(deadline: .now() + 12) { if id == self.run && self.phase == .choosing { self.stop() } }
+    }
+
+    func choose(gemini: Bool) {
+        guard phase == .choosing, let camera else { return }
+        if gemini { ask(camera) } else { start(camera) }
     }
 
     func stop() {
@@ -79,6 +92,7 @@ final class FramingCoach: ObservableObject {
 
     /// Tapped an object: that one is the subject. `p` is 0…1 in the visible picture on screen.
     func pick(_ p: CGPoint) {
+        if phase == .choosing { stop(); return }
         guard phase != .off, let camera else { return }
         timer?.invalidate()
         step = nil

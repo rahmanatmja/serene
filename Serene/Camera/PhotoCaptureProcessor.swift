@@ -51,6 +51,7 @@ final class PhotoCaptureProcessor: NSObject, AVCapturePhotoCaptureDelegate {
     private var dualInset: CIImage?
     private var dualAngle: CGFloat = 90
     private let holdForDouble: Bool
+    private var ready: CIImage?
     /// The picture itself is taken (its processing continues in the background).
     var onCaptured: (() -> Void)?
     /// The camera has handed over everything for this photo.
@@ -125,6 +126,12 @@ final class PhotoCaptureProcessor: NSObject, AVCapturePhotoCaptureDelegate {
         queue.async { self.process() }
     }
 
+    /// Moon entry: a picture that is already put together, with the camera data of one of its photos.
+    func processPicture(_ image: CIImage, info: [String: Any]) {
+        ready = image.settingProperties(info)
+        queue.async { self.process() }
+    }
+
     private func process() {
         // Reference image: the processed photo, oriented upright.
         var processed: CIImage?
@@ -138,7 +145,7 @@ final class PhotoCaptureProcessor: NSObject, AVCapturePhotoCaptureDelegate {
             }
             image = out
         }
-        if image == nil { image = processed }
+        if image == nil { image = ready ?? processed }
         guard var base = image else { completion(.failure(CaptureError.renderFailed)); return }
 
         if let backData = dualBack, let back = CIImage(data: backData, options: [.applyOrientationProperty: true]) {

@@ -90,16 +90,44 @@ namespace coreimage {
     }
 
     /// Portrait: how blurred a point is, from its disparity (1 / distance). 0.5 = sharp, > 0.5 behind, < 0.5 in front.
-    float4 serene_coc(sample_t d, float focus, float amount) {
-        float x = (focus - d.r) / max(focus, 0.35);
-        float m = clamp((abs(x) - 0.07) * 1.5, 0.0, 1.0) * amount;
+    float4 serene_coc(sample_t d, float focus, float scale, float amount) {
+        float x = (focus - d.r) / max(scale, 0.01);
+        float m = clamp((abs(x) - 0.10) * 1.25, 0.0, 1.0) * amount;
         float v = 0.5 + 0.5 * sign(x) * m;
         return float4(v, v, v, 1.0);
     }
 
-    /// Keeps the person matte sharp.
-    float4 serene_cocmatte(sample_t coc, sample_t matte) {
-        float v = mix(coc.r, 0.5, smoothstep(0.35, 0.75, matte.r));
+    /// Enlarges the small blur map along the edges of the picture (both already have the same size).
+    /// step = distance between two values of the small map.
+    float4 serene_edges(sampler map, sampler guide, float step, destination dest) {
+        float2 p = dest.coord();
+        float3 here = sqrt(max(guide.sample(guide.transform(p)).rgb, 0.0));
+        float sum = 0.0, total = 0.0;
+        for (int j = -2; j <= 2; j++) {
+            for (int i = -2; i <= 2; i++) {
+                float2 q = p + float2(float(i), float(j)) * step;
+                float3 d = sqrt(max(guide.sample(guide.transform(q)).rgb, 0.0)) - here;
+                float w = exp(-float(i * i + j * j) / 4.5) * (exp(-dot(d, d) / 0.012) + 0.002);
+                sum += map.sample(map.transform(q)).r * w;
+                total += w;
+            }
+        }
+        float v = sum / total;
+        return float4(v, v, v, 1.0);
+    }
+
+    /// Blur map without the subject (r) and how much of it is left (g).
+    float4 serene_cocout(sample_t coc, sample_t grown) {
+        float k = 1.0 - clamp(grown.r, 0.0, 1.0);
+        return float4(coc.r * k, k, 0.0, 1.0);
+    }
+
+    /// Exact outline: the subject is sharp, and right next to it the background has the background's own blur.
+    float4 serene_cocfix(sample_t coc, sample_t matte, sample_t grown, sample_t around) {
+        float m = smoothstep(0.3, 0.7, matte.r);
+        float back = around.g > 0.02 ? around.r / around.g : coc.r;
+        float v = mix(coc.r, back, clamp(grown.r, 0.0, 1.0) * (1.0 - m));
+        v = mix(v, 0.5, m);
         return float4(v, v, v, 1.0);
     }
 
@@ -132,7 +160,7 @@ namespace coreimage {
     /// Sharp where in focus, blurred elsewhere (the blur is computed at a lower resolution).
     float4 serene_bokehmix(sample_t sharp, sample_t blurred, sample_t coc, float R) {
         float r = abs(coc.r - 0.5) * 2.0 * R;
-        return float4(mix(sharp.rgb, blurred.rgb, smoothstep(0.4, 2.0, r)), sharp.a);
+        return float4(mix(sharp.rgb, blurred.rgb, smoothstep(0.5, 3.5, r)), sharp.a);
     }
 
     /// Running average for night mode: a + (b - a) * t.
