@@ -1,4 +1,5 @@
 import CoreImage
+import ImageIO
 import SwiftUI
 import UIKit
 import Vision
@@ -17,6 +18,10 @@ final class FramingCoach: ObservableObject {
     @Published private(set) var icon = "sparkles"
     /// Zoom that would make the suggested framing fill the picture.
     @Published private(set) var zoom: CGFloat?
+    /// Gemini's opinion about the shot; stays on screen until the photo is taken.
+    @Published private(set) var advice: FramingAdvice?
+    /// Why it was the phone and not Gemini this time.
+    @Published private(set) var note: String?
 
     private weak var camera: CameraModel?
     private let queue = DispatchQueue(label: "serene.coach", qos: .userInitiated)
@@ -53,7 +58,7 @@ final class FramingCoach: ObservableObject {
     }
 
     func toggle(_ camera: CameraModel) {
-        if phase == .off { start(camera) } else { stop() }
+        if phase != .off { stop() } else if GeminiKey.enabled { ask(camera) } else { start(camera) }
     }
 
     func stop() {
@@ -67,6 +72,8 @@ final class FramingCoach: ObservableObject {
         step = nil
         steady = nil
         alignedSince = nil
+        advice = nil
+        note = nil
         hint = ""
     }
 
@@ -79,7 +86,77 @@ final class FramingCoach: ObservableObject {
         alignedSince = nil
         box = nil
         zoom = nil
+        advice = nil
+        note = nil
         start(camera, at: p)
+    }
+
+    /// One picture to Gemini; the phone then follows the subject it points out.
+    private func ask(_ camera: CameraModel) {
+        self.camera = camera
+        guard let s = sample() else { return }
+        run += 1
+        let id = run
+        phase = .analysing
+        hint = L("Asking Gemini…")
+        icon = "sparkles"
+        startedAt = Date()
+        angle = s.angle
+        busy = false
+        let video = camera.captureMode == .video
+        let focals = camera.mainIsFront ? [23] : [13, 24, 35, 50, 77].filter { mm in
+            let z = Double(mm) / 24
+            return z >= Double(camera.lensPresets.min() ?? 1) - 0.05
+        }
+        queue.async {
+            guard let cg = self.picture(s, size: 1024),
+                  let jpeg = self.context.jpegRepresentation(of: CIImage(cgImage: cg), colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!,
+                    options: [CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String): 0.75]) else {
+                DispatchQueue.main.async { if id == self.run { self.stop() } }
+                return
+            }
+            GeminiCoach.ask(jpeg: jpeg, focal: Int((24 * s.zoom).rounded()), video: video, focals: focals) { result in
+                DispatchQueue.main.async {
+                    guard id == self.run else { return }
+                    switch result {
+                    case .failure(let e):
+                        // Offline or limit reached: the phone's own helper takes over.
+                        self.start(camera)
+                        self.note = e.text
+                    case .success(let a): self.take(a, cg, s, id)
+                    }
+                }
+            }
+        }
+    }
+
+    private func take(_ a: FramingAdvice, _ cg: CGImage, _ s: Sample, _ id: Int) {
+        advice = a
+        hint = ""
+        phase = a.good ? .aligned : .guiding
+        if a.good { UINotificationFeedbackGenerator().notificationOccurred(.success) }
+        subject = a.subject.map { Self.toScreen($0, angle: s.angle) }
+        guard !a.good, let sub = a.subject, let f = a.frame else { return }
+        // Same shape as the picture, around the middle of what was suggested.
+        let size = min(max(f.width, f.height), 1)
+        let crop = CGRect(x: min(max(f.midX - size / 2, 0), 1 - size), y: min(max(f.midY - size / 2, 0), 1 - size), width: size, height: size)
+        guard size < 0.93 || abs(crop.midX - 0.5) > 0.05 || abs(crop.midY - 0.5) > 0.05 else { return }
+        queue.async {
+            self.plan = FramingPlan(subject: sub, crop: crop)
+            self.sequence = VNSequenceRequestHandler()
+            self.smooth = sub
+            self.lost = 0
+            self.lastCrop = s.crop
+            // The tracker first sees the picture Gemini saw, then the live one.
+            let first = VNTrackObjectRequest(detectedObjectObservation: VNDetectedObjectObservation(boundingBox: Self.flip(sub)))
+            first.trackingLevel = .accurate
+            try? self.sequence.perform([first], on: cg)
+            self.observation = (first.results?.first as? VNDetectedObjectObservation) ?? VNDetectedObjectObservation(boundingBox: Self.flip(sub))
+            DispatchQueue.main.async {
+                guard id == self.run else { return }
+                self.timer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in self?.tick(id) }
+            }
+        }
     }
 
     private func start(_ camera: CameraModel, at tap: CGPoint? = nil) {
@@ -145,18 +222,18 @@ final class FramingCoach: ObservableObject {
     }
 
     /// The visible part of the frame, upright and small.
-    private func picture(_ s: Sample) -> CGImage? {
+    private func picture(_ s: Sample, size: CGFloat = 640) -> CGImage? {
         var img = RecipeRenderer.crop(RecipeRenderer.normalized(s.frame), aspect: s.aspect)
         if s.crop > 1.01 { img = RecipeRenderer.zoomCrop(img, factor: Double(s.crop)) }
         img = CameraModel.turned(RecipeRenderer.normalized(img), heldAt: s.angle)
-        let k = 640 / max(img.extent.width, img.extent.height)
+        let k = size / max(img.extent.width, img.extent.height)
         img = RecipeRenderer.normalized(img.transformed(by: CGAffineTransform(scaleX: k, y: k)))
         return context.createCGImage(img, from: img.extent.integral.intersection(img.extent))
     }
 
     private func tick(_ id: Int) {
         guard id == run, !busy, let s = sample() else { return }
-        if s.angle != angle || Date().timeIntervalSince(startedAt) > 45 { stop(); return }
+        if s.angle != angle || Date().timeIntervalSince(startedAt) > (advice == nil ? 45 : 120) { stop(); return }
         busy = true
         queue.async {
             let state = self.follow(s)
@@ -169,6 +246,15 @@ final class FramingCoach: ObservableObject {
                 case .some(let g):
                     self.subject = self.smoothOnScreen(s)
                     self.show(g, s)
+                case .none where self.advice != nil:
+                    // The advice still holds, there is just nothing to point at any more.
+                    self.timer?.invalidate()
+                    self.timer = nil
+                    self.box = nil
+                    self.subject = nil
+                    self.zoom = nil
+                    self.hint = ""
+                    self.phase = .guiding
                 case .none:
                     self.finish(L("Lost the subject. Tap the wand to look again."), icon: "arrow.clockwise")
                 }
@@ -241,7 +327,7 @@ final class FramingCoach: ObservableObject {
         if let since = alignedSince {
             let away = max(off(.sideways), off(.updown), off(.size))
             if away < 3 {
-                if Date().timeIntervalSince(since) > 6 { stop() }
+                if Date().timeIntervalSince(since) > 6 && advice == nil { stop() }
                 return
             }
             alignedSince = nil

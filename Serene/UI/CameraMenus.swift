@@ -9,7 +9,9 @@ struct MorePopover: View {
     var openSettings: () -> Void
 
     private var modeActive: Bool {
-        camera.nightMode || camera.dualMode || camera.portraitMode || camera.manualMode || RollStore.shared.active != nil
+        camera.dualMode || camera.manualMode || camera.colorLock || (camera.captureMode == .photo
+            ? camera.nightMode || camera.portraitMode || RollStore.shared.active != nil
+            : camera.bokehVideo || camera.antiFlicker || camera.autoZoom || camera.clipSeconds > 0)
     }
 
     var body: some View {
@@ -272,32 +274,101 @@ struct BorderThumb: View {
 struct ModeSheet: View {
     @ObservedObject var camera: CameraModel
     var openRoll: () -> Void
+    @AppStorage("showReels") private var showReels = false
+    @AppStorage("palmShutter") private var palmShutter = false
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 Text(L("Modes")).font(.system(size: 20, weight: .semibold)).padding(.bottom, 4)
-                row("moon.stars", L("Night"), L("Several shots merged into one cleaner photo. Hold still."),
-                    on: camera.nightMode) { camera.nightMode.toggle() }
-                if camera.depthSupported {
-                    row("person.and.background.dotted", L("Portrait"), L("Blurs the background behind people."),
-                        on: camera.portraitMode) { camera.portraitMode.toggle() }
-                }
-                if camera.position == .back || camera.dualMode {
-                    row("person.crop.rectangle.stack", L("Dual"), L("Back and front camera together. Tap the small picture to swap."),
-                        on: camera.dualMode) { camera.dualMode.toggle() }
-                    if camera.dualMode { dualOptions }
-                }
-                row("film", L("Film roll"),
-                    RollStore.shared.active.map { LF("%d of %d shots taken", $0.shots.count, $0.size) }
-                        ?? L("Photos stay hidden until the roll is developed."),
-                    on: RollStore.shared.active != nil, action: openRoll)
-                row("dial.medium", L("Manual"), L("Set ISO, shutter, white balance and focus yourself."),
-                    on: camera.manualMode) { camera.manualMode.toggle() }
+                if camera.captureMode == .photo { photoModes } else { videoModes }
+                sharedModes
             }
             .padding(24)
         }
         .foregroundStyle(.white)
+        // The camera is set for the whole clip.
+        .disabled(camera.isRecording)
+    }
+
+    @ViewBuilder
+    private var photoModes: some View {
+        row("person.and.background.dotted", L("Portrait"), L("Live background blur by distance. Tap what should be sharp, ƒ sets the strength."),
+            on: camera.portraitMode) { camera.portraitMode.toggle() }
+        row("moon.stars", L("Night"), L("Several shots merged into one cleaner photo. Hold still."),
+            on: camera.nightMode) { camera.nightMode.toggle() }
+        row("film", L("Film roll"),
+            RollStore.shared.active.map { LF("%d of %d shots taken", $0.shots.count, $0.size) }
+                ?? L("Photos stay hidden until the roll is developed."),
+            on: RollStore.shared.active != nil, action: openRoll)
+    }
+
+    @ViewBuilder
+    private var videoModes: some View {
+        if CameraModel.bokehVideoAvailable && !camera.dualMode {
+            row("camera.aperture", L("Cinematic"), L("Blurred background while filming. Tap to move the focus, ƒ sets the strength."),
+                on: camera.bokehVideo) { camera.bokehVideo.toggle() }
+        }
+        if !camera.dualMode {
+            row("lightbulb.led", L("Anti-flicker"), L("No bands or flicker under cafe LED lamps (50 Hz)."),
+                on: camera.antiFlicker) { camera.antiFlicker.toggle() }
+        }
+        row("arrow.up.left.and.arrow.down.right", L("Auto zoom"), L("Zooms smoothly by itself while recording."),
+            on: camera.autoZoom) { camera.autoZoom.toggle() }
+        if camera.autoZoom { zoomOptions }
+        VStack(alignment: .leading, spacing: 10) {
+            Text(L("Clip length")).font(.system(size: 16, weight: .semibold))
+            Picker(L("Clip length"), selection: $camera.clipSeconds) {
+                Text(L("Free")).tag(0)
+                ForEach([2, 3, 5, 10], id: \.self) { Text("\($0) s").tag($0) }
+            }
+            .pickerStyle(.segmented)
+        }
+        .padding(14)
+        .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(Color.white.opacity(0.06)))
+    }
+
+    @ViewBuilder
+    private var sharedModes: some View {
+        if camera.position == .back || camera.dualMode {
+            row("person.crop.rectangle.stack", L("Dual"), L("Back and front camera together. Tap the small picture to swap."),
+                on: camera.dualMode) { camera.dualMode.toggle() }
+            if camera.dualMode && camera.captureMode == .photo { dualOptions }
+        }
+        row("dial.medium", L("Manual"), L("Set ISO, shutter, white balance and focus yourself."),
+            on: camera.manualMode) { camera.manualMode.toggle() }
+        row("lock.circle", L("Colour lock"), L("Keeps brightness and white balance the same between shots and clips."),
+            on: camera.colorLock) { camera.colorLock.toggle() }
+        row("rectangle.portrait.arrowtriangle.2.outward", L("Reels guide"), L("Shows what Reels and TikTok cover in 9:16."),
+            on: showReels) { showReels.toggle() }
+        row("hand.raised", L("Palm shutter"), L("Hold up an open hand: 3 seconds, then it shoots."),
+            on: palmShutter) { palmShutter.toggle() }
+    }
+
+    private var zoomOptions: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            stops(L("From"), $camera.autoZoomFrom)
+            stops(L("To"), $camera.autoZoomTo)
+            HStack {
+                Text(L("Duration")).font(.system(size: 14, weight: .medium)).frame(width: 60, alignment: .leading)
+                Picker("", selection: $camera.autoZoomSeconds) {
+                    ForEach([2.0, 3, 5, 8], id: \.self) { Text("\(Int($0)) s").tag($0) }
+                }
+                .pickerStyle(.segmented)
+            }
+        }
+        .padding(14)
+        .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(Color.white.opacity(0.06)))
+    }
+
+    private func stops(_ title: String, _ value: Binding<Double>) -> some View {
+        HStack {
+            Text(title).font(.system(size: 14, weight: .medium)).frame(width: 60, alignment: .leading)
+            Picker(title, selection: value) {
+                ForEach([(0.5, "13"), (1.0, "24"), (1.5, "35"), (2.0, "50"), (3.0, "77")], id: \.0) { Text($0.1).tag($0.0) }
+            }
+            .pickerStyle(.segmented)
+        }
     }
 
     private var dualOptions: some View {
@@ -324,7 +395,7 @@ struct ModeSheet: View {
         }
     }
 
-    private func row(_ icon: String, _ title: String, _ detail: String, on: Bool,
+    fileprivate func row(_ icon: String, _ title: String, _ detail: String, on: Bool,
                      action: @escaping () -> Void) -> some View {
         Button {
             UISelectionFeedbackGenerator().selectionChanged()

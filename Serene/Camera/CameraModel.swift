@@ -213,10 +213,10 @@ final class CameraModel: NSObject, ObservableObject {
             rebuildRig()
         }
     }
-    static var bokehVideoAvailable: Bool {
+    static let bokehVideoAvailable: Bool = {
         if #available(iOS 26.0, *) { return cinematicDevice(.back, .builtInDualWideCamera) != nil }
         return false
-    }
+    }()
 
     // MARK: Video helpers
     /// Shutter locked to the 50 Hz mains (1/50 or 1/100), so LED lamps don't band or flicker.

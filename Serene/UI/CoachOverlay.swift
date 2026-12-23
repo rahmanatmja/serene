@@ -31,6 +31,8 @@ struct CoachOverlay: View {
                     .allowsHitTesting(false)
             }
             VStack(spacing: 8) {
+                if let a = coach.advice { adviceCard(a) }
+                if !coach.hint.isEmpty {
                 HStack(spacing: 8) {
                     if coach.phase == .analysing { ProgressView().tint(.white).controlSize(.small) }
                     else { Image(systemName: coach.icon).font(.system(size: 16, weight: .bold)) }
@@ -41,7 +43,14 @@ struct CoachOverlay: View {
                 .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(done ? Color.green : .black.opacity(0.62)))
                 .padding(.horizontal, 16)
                 .allowsHitTesting(false)
-                if coach.phase == .guiding {
+                }
+                if let n = coach.note {
+                    Text(n).font(.system(size: 11, weight: .medium)).foregroundStyle(.white.opacity(0.85))
+                        .padding(.horizontal, 10).padding(.vertical, 5)
+                        .background(Capsule().fill(.black.opacity(0.45)))
+                        .allowsHitTesting(false)
+                }
+                if coach.phase == .guiding && coach.advice == nil {
                     Text(L("Wrong subject? Tap the right one."))
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(.white.opacity(0.85))
@@ -49,7 +58,7 @@ struct CoachOverlay: View {
                         .allowsHitTesting(false)
                 }
 
-                if let z = coach.zoom, coach.phase == .guiding {
+                if let z = coach.zoom, coach.phase == .guiding, coach.advice?.focal == nil {
                     Button { camera.setZoom(z) } label: {
                         Text(LF("Zoom to %dmm", Int((24 * z).rounded())))
                             .font(.system(size: 13, weight: .semibold))
@@ -63,6 +72,74 @@ struct CoachOverlay: View {
             .frame(maxWidth: .infinity)
             .padding(.top, 58)
         }
+    }
+}
+
+extension CoachOverlay {
+    private func adviceCard(_ a: FramingAdvice) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .top, spacing: 8) {
+                Image(systemName: a.good ? "checkmark.circle.fill" : "sparkles")
+                    .foregroundStyle(a.good ? Color.green : .yellow)
+                Text(a.summary).font(.system(size: 15, weight: .semibold))
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+            }
+            ForEach(Array(a.steps.enumerated()), id: \.offset) { i, step in
+                HStack(alignment: .top, spacing: 8) {
+                    Text("\(i + 1)").font(.system(size: 11, weight: .bold)).foregroundStyle(.black)
+                        .frame(width: 18, height: 18).background(Circle().fill(Color.yellow))
+                    Text(step).font(.system(size: 13, weight: .medium)).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            if a.focal != nil || a.lookID != nil {
+                HStack(spacing: 8) {
+                    if let mm = a.focal, abs(CGFloat(mm) / 24 - camera.zoomDisplay) > 0.08, !camera.mainIsFront {
+                        Button { camera.setZoom(CGFloat(mm) == 77 ? 3 : CGFloat(mm) == 13 ? 0.5 : CGFloat(mm) / 24) } label: {
+                            Text(LF("Zoom to %dmm", mm))
+                                .font(.system(size: 12, weight: .semibold)).foregroundStyle(.black)
+                                .padding(.horizontal, 10).frame(height: 30)
+                                .background(Capsule().fill(Color.yellow))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    if let id = a.lookID, !camera.isRecording {
+                        LookChips(looks: [FilmLook.find(id)], selected: camera.look.id) { camera.select($0) }
+                    }
+                }
+            }
+        }
+        .foregroundStyle(.white)
+        .padding(12)
+        .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(.black.opacity(0.62)))
+        .padding(.horizontal, 14)
+        .contentShape(Rectangle())
+        .onTapGesture { coach.stop() }
+    }
+}
+
+/// 9:16: what Reels and TikTok cover with buttons and the caption (approximate, both apps together).
+struct ReelsOverlay: View {
+    var body: some View {
+        GeometryReader { g in
+            let w = g.size.width, h = g.size.height
+            ZStack(alignment: .topLeading) {
+                Path { p in
+                    p.addRect(CGRect(x: 0, y: 0, width: w, height: h * 0.12))
+                    p.addRect(CGRect(x: 0, y: h * 0.78, width: w, height: h * 0.22))
+                    p.addRect(CGRect(x: w * 0.86, y: h * 0.45, width: w * 0.14, height: h * 0.33))
+                }
+                .fill(Color.red.opacity(0.13))
+                Path { p in
+                    // The free area.
+                    p.move(to: CGPoint(x: 0, y: h * 0.12)); p.addLine(to: CGPoint(x: w, y: h * 0.12))
+                    p.move(to: CGPoint(x: w, y: h * 0.45)); p.addLine(to: CGPoint(x: w * 0.86, y: h * 0.45))
+                    p.addLine(to: CGPoint(x: w * 0.86, y: h * 0.78)); p.addLine(to: CGPoint(x: 0, y: h * 0.78))
+                }
+                .stroke(Color.white.opacity(0.7), style: StrokeStyle(lineWidth: 1, dash: [6, 5]))
+            }
+        }
+        .allowsHitTesting(false)
     }
 }
 

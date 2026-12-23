@@ -3,7 +3,7 @@ import AVFoundation
 import AVKit
 import PhotosUI
 
-enum Tray { case focal, ev, temp }
+enum Tray { case focal, ev, temp, aperture }
 
 enum ManualControl: String, CaseIterable, Identifiable {
     case iso = "ISO", shutter = "S", wb = "WB", focus = "MF"
@@ -18,6 +18,10 @@ struct CameraScreen: View {
     @StateObject private var coach = FramingCoach()
     @AppStorage("showGrid") private var showGrid = false
     @AppStorage("showLevel") private var showLevel = false
+
+    @AppStorage("showReels") private var showReels = false
+    @AppStorage("palmShutter") private var palmShutter = false
+    @State private var palm = PalmTrigger()
 
     @State private var flash = false
     @State private var focusPoint: CGPoint?
@@ -151,7 +155,11 @@ struct CameraScreen: View {
         .onAppear {
             camera.start()
             if showLevel { level.start() }
+            palm.set(palmShutter, camera: camera)
         }
+        .onChange(of: palmShutter) { _, on in palm.set(on, camera: camera) }
+        .onChange(of: showGallery) { _, open in palm.set(palmShutter && !open, camera: camera) }
+        .onChange(of: camera.apertureActive) { _, on in if !on && tray == .aperture { tray = nil } }
         .onChange(of: showLevel) { _, on in if on { level.start() } else { level.stop() } }
         .onChange(of: scenePhase) { _, phase in
             if phase != .active && camera.isRecording { camera.stopRecording() }
@@ -282,6 +290,9 @@ struct CameraScreen: View {
                         .position(x: (frame ?? CGRect(origin: .zero, size: size)).midX,
                                   y: (frame ?? CGRect(origin: .zero, size: size)).midY)
                 }
+                if showReels && (camera.captureMode == .video || camera.ratio == .r9x16) && !camera.fullLayout && !showLooks {
+                    ReelsOverlay()
+                }
                 if bottomInset > 20 {
                     // The card continues behind the controls: darken it, all the way to its edge.
                     LinearGradient(stops: [.init(color: .clear, location: 0),
@@ -407,7 +418,13 @@ struct CameraScreen: View {
                     if camera.nightMode && camera.captureMode == .photo { badge(L("NIGHT"), dim: true) }
                     if camera.dualMode && camera.captureMode == .photo { badge(L("DUAL"), dim: true) }
                     if camera.portraitMode && camera.depthSupported && camera.captureMode == .photo { badge(L("PORTRAIT"), dim: true) }
-                    if camera.cinematic && camera.captureMode == .video { badge(L("CINEMATIC"), dim: true) }
+                    if camera.captureMode == .video {
+                        if camera.bokehVideo { badge(L("CINEMATIC"), dim: true) }
+                        if camera.antiFlicker { badge("50 Hz", dim: true) }
+                        if camera.clipSeconds > 0 { badge(LF("CLIP %d s", camera.clipSeconds), dim: true) }
+                        if camera.autoZoom { badge(L("AUTO ZOOM"), dim: true) }
+                    }
+                    if camera.colorLock { badge(L("COLOUR LOCK")) }
                     if let b = camera.border.flatMap(FilmBorder.init(rawValue:)), camera.captureMode == .photo {
                         badge(b.label.uppercased(), dim: true)
                     }
@@ -491,6 +508,9 @@ struct CameraScreen: View {
                 if camera.lensPresets.count > 1 || camera.position == .back {
                     trayButton(.focal) { Text(focalLabel(camera.zoomDisplay)) }
                 }
+                if camera.apertureActive {
+                    trayButton(.aperture) { Text(verbatim: "ƒ\(fText(camera.aperture))") }
+                }
                 trayButton(.ev, tint: abs(camera.exposureBias) >= 0.05) {
                     HStack(spacing: 4) {
                         Image(systemName: "sun.max").font(.system(size: 12, weight: .semibold))
@@ -520,6 +540,8 @@ struct CameraScreen: View {
         }
         .buttonStyle(.plain)
     }
+
+    private func fText(_ f: Double) -> String { f < 9.95 ? String(format: "%.1f", f) : String(Int(f.rounded())) }
 
     /// 35mm-equivalent name for a zoom: 13 / 24 / 35 / 50 / 77 on the back camera.
     private func focalLabel(_ z: CGFloat) -> String {
@@ -577,6 +599,18 @@ struct CameraScreen: View {
                             camera.setExposureBias(abs(snapped) < 0.05 ? 0 : snapped)
                         }), in: -2...2)
                         .tint(.white)
+            }
+            .padding(.horizontal, 22)
+        case .aperture:
+            HStack(spacing: 12) {
+                Image(systemName: "camera.aperture").font(.system(size: 18))
+                // Left = open lens, strong blur.
+                Slider(value: Binding(get: { log2(camera.aperture) }, set: { camera.aperture = pow(2, $0) }), in: log2(1.4)...4)
+                    .tint(.white)
+                    .disabled(camera.isRecording)
+                roundTool(nil, text: "A", on: camera.captureMode == .photo && camera.portraitFocus == nil) {
+                    if camera.captureMode == .photo { camera.setPortraitFocus(nil) } else { camera.autoCinematicFocus() }
+                }
             }
             .padding(.horizontal, 22)
         case .temp:
@@ -738,18 +772,25 @@ struct CameraScreen: View {
         focusPoint = p
         focusToken += 1
         let device = devicePoint(p, in: size)
+        if camera.portraitMode && camera.captureMode == .photo { camera.setPortraitFocus(framePoint(p, in: size)) }
         if lock { camera.lockFocusExposure(at: device) } else { camera.focus(at: device) }
         scheduleFocusHide()
     }
 
     /// Maps a point in the (aspect-filled) viewfinder to the camera's landscape sensor coordinates.
     private func devicePoint(_ p: CGPoint, in size: CGSize) -> CGPoint {
-        let frameAspect: CGFloat = camera.captureMode == .video ? 9.0 / 16.0 : 3.0 / 4.0
+        let f = framePoint(p, in: size)
+        return camera.mainIsFront ? CGPoint(x: f.y, y: f.x) : CGPoint(x: f.y, y: 1 - f.x)
+    }
+
+    /// The same point in the camera's upright frame, 0…1.
+    private func framePoint(_ p: CGPoint, in size: CGSize) -> CGPoint {
+        let frameAspect: CGFloat = camera.captureMode == .video && !camera.dualLive ? 9.0 / 16.0 : 3.0 / 4.0
         let s = max(size.width / frameAspect, size.height)
         let dw = frameAspect * s, dh = s
         let px = (p.x + (dw - size.width) / 2) / dw
         let py = (p.y + (dh - size.height) / 2) / dh
-        return camera.mainIsFront ? CGPoint(x: py, y: px) : CGPoint(x: py, y: 1 - px)
+        return CGPoint(x: min(max(px, 0), 1), y: min(max(py, 0), 1))
     }
 
     private func scheduleFocusHide() {
@@ -803,7 +844,7 @@ struct CameraScreen: View {
                 Button { camera.flipCamera() } label: {
                     icon("arrow.triangle.2.circlepath")
                 }
-                .disabled(camera.isRecording || camera.dualHolding)
+                .disabled((camera.isRecording && !camera.dualLive) || camera.dualHolding)
             }
             .padding(.horizontal, 24)
         }

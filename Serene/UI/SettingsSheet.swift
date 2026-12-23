@@ -3,6 +3,8 @@ import SwiftUI
 struct SettingsSheet: View {
     @State private var exported: URL?
     @State private var dataMessage: String?
+    @State private var geminiKey = GeminiKey.value
+    @AppStorage("useGemini") private var useGemini = true
     @AppStorage(ShutterFeedback.soundKey) private var shutterSound = ShutterSound.slr.rawValue
     @AppStorage(ShutterFeedback.hapticKey) private var shutterHaptic = true
     @AppStorage("saveLocation") private var saveLocation = true
@@ -75,7 +77,7 @@ struct SettingsSheet: View {
                 }
 
                 Section {
-                    Toggle(L("Cinematic (24 fps, 2.39:1 in landscape)"), isOn: $camera.cinematic)
+                    Toggle(L("Film look (24 fps, 2.39:1 in landscape)"), isOn: $camera.cinematic)
                     Toggle("4K", isOn: $camera.video4K)
                     Picker(L("Frame rate"), selection: $camera.videoFPS) {
                         Text("24 fps").tag(24)
@@ -97,6 +99,19 @@ struct SettingsSheet: View {
                     Text(L("Saving"))
                 } footer: {
                     Text(L("Bake: the look is burned in and the original is not kept (smaller).\nEditable: the original is kept with the look recipe, so you can re-edit it in Serene or revert it in Photos.\n\nEverything goes to the \"Serene\" album in Photos."))
+                }
+
+                Section {
+                    SecureField(L("Gemini API key"), text: $geminiKey)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .onChange(of: geminiKey) { _, v in GeminiKey.value = v }
+                    if !geminiKey.isEmpty { Toggle(L("Use Gemini for framing"), isOn: $useGemini) }
+                    if let u = URL(string: "https://aistudio.google.com/apikey") { Link(L("Get a free key"), destination: u) }
+                } header: {
+                    Text(L("AI framing"))
+                } footer: {
+                    Text(L("Each tap on the wand sends one viewfinder picture to Google. On the free tier Google may use it to improve its products and people may review it, so don't use it for client work or people who don't want that. Without a key, everything stays on the iPhone."))
                 }
 
                 Section {

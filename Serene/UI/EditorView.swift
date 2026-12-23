@@ -128,6 +128,23 @@ final class EditorModel: ObservableObject {
     /// The photo being edited, small, for "create look from photo".
     var referenceImage: CIImage? { proxy }
 
+    /// Depth is there and the photo isn't turned or framed (then the tap can be mapped back exactly).
+    var canRefocus: Bool {
+        hasDepth && settings.portraitBlur > 0.01 && border == nil && quarterTurns % 4 == 0 && abs(straighten) < 0.05
+    }
+
+    /// `p`: 0…1 in the shown picture (which may be a centre crop of the photo).
+    func refocus(_ p: CGPoint) {
+        guard let e = proxy?.extent, e.width > 0, e.height > 0 else { return }
+        var w = e.width, h = e.height
+        if let z = zoom, z > 1.001 { w /= CGFloat(z); h /= CGFloat(z) }
+        if let a = aspect {
+            if w / h > CGFloat(a) { w = h * CGFloat(a) } else { h = w / CGFloat(a) }
+        }
+        settings.focusX = Double(((e.width - w) / 2 + p.x * w) / e.width)
+        settings.focusY = Double(((e.height - h) / 2 + p.y * h) / e.height)
+    }
+
     func rotate() {
         quarterTurns = (quarterTurns + 1) % 4
         if let a = aspect { aspect = 1 / a }
@@ -268,6 +285,17 @@ struct EditorView: View {
             ZStack {
                 if let img = model.preview {
                     Image(uiImage: showOriginal ? (model.before ?? img) : img).resizable().scaledToFit()
+                        .overlay {
+                            // Portrait photos: tap to choose what is sharp.
+                            if model.canRefocus {
+                                GeometryReader { g in
+                                    Color.clear.contentShape(Rectangle()).onTapGesture { p in
+                                        UISelectionFeedbackGenerator().selectionChanged()
+                                        model.refocus(CGPoint(x: p.x / g.size.width, y: p.y / g.size.height))
+                                    }
+                                }
+                            }
+                        }
                     if showOriginal {
                         VStack {
                             Text(L("Original"))
