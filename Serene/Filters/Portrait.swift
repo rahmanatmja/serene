@@ -122,7 +122,7 @@ enum Portrait {
     }
 
     /// Things that stand out in the picture, each with its own outline.
-    private final class Cutouts {
+    fileprivate final class Cutouts {
         private let handler: VNImageRequestHandler
         private let found: VNInstanceMaskObservation
         private var cache: [Int: CIImage] = [:]
