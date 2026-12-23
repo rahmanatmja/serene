@@ -1630,6 +1630,7 @@ final class CameraModel: NSObject, ObservableObject {
         session.beginConfiguration()
         if isCine, #available(iOS 26.0, *) { currentInput?.isCinematicVideoCaptureEnabled = false }
         removeDepthOutput()
+        if mode == .video { configureDepth() }     // photo depth and Cinematic don't go together
         rig = wantedRig()
         if mode == .photo { applyCaptureMode(mode) }
         setupLenses(keepZoom: keepZoom)
