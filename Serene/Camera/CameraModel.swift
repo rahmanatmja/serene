@@ -193,7 +193,7 @@ final class CameraModel: NSObject, ObservableObject {
     @Published var aperture: Double = (UserDefaults.standard.object(forKey: "aperture") as? Double) ?? 2.8 {
         didSet {
             CameraModel.defaults.set(aperture, forKey: "aperture")
-            lock.lock(); _aperture = aperture; lock.unlock()
+            lock.lock(); _fNumber = aperture; lock.unlock()
             sessionQueue.async { self.applyAperture() }
         }
     }
@@ -539,7 +539,7 @@ final class CameraModel: NSObject, ObservableObject {
     private var _frozen: CIImage?
     private var _recording = false
     private var _dualQueued = 0
-    private var _aperture = (UserDefaults.standard.object(forKey: "aperture") as? Double) ?? 2.8
+    private var _fNumber = (UserDefaults.standard.object(forKey: "aperture") as? Double) ?? 2.8
     private var _depth: CIImage?
     private var _depthFocus: Float = 0
     private var _focusAt: CGPoint?
@@ -584,7 +584,7 @@ final class CameraModel: NSObject, ObservableObject {
     var portraitPreview: (depth: CIImage, focus: Float, amount: Double)? {
         lock.lock(); defer { lock.unlock() }
         guard let _depth else { return nil }
-        return (_depth, _depthFocus, Portrait.amount(fNumber: _aperture))
+        return (_depth, _depthFocus, Portrait.amount(fNumber: _fNumber))
     }
     private var recordingNow: Bool {
         lock.lock(); defer { lock.unlock() }
