@@ -40,6 +40,8 @@ jobs:
           X=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | grep -vi beta | sort -V | tail -1)
           if [ -n "$X" ]; then sudo xcode-select -s "$X"; fi
           xcodebuild -version
+          # Xcode 26 ships without the Metal compiler.
+          xcodebuild -downloadComponent MetalToolchain 2>&1 | tail -2
 
       - name: Generate Xcode project
         run: xcodegen generate
