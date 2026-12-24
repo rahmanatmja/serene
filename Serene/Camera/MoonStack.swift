@@ -324,7 +324,7 @@ final class MoonStack {
         let best = kept[kept.startIndex]
 
         // Average on a finer grid.
-        let k = radius < 160 ? 3 : radius < 320 ? 2 : 1
+        let k = radius < 110 ? 3 : radius < 200 ? 2 : 1
         let n = side * k
         var r = [Float](repeating: 0, count: n * n), g = r, b = r
         var used: Float = 0
