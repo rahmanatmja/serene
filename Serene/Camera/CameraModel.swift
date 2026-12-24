@@ -197,7 +197,11 @@ final class CameraModel: NSObject, ObservableObject {
     }
     /// Night mode: several frames merged into one cleaner photo.
     @Published var nightMode = false {
-        didSet { if nightMode && dualMode { dualMode = false } }
+        didSet {
+            guard nightMode != oldValue else { return }
+            if nightMode && dualMode { dualMode = false }
+            rebuildRig()        // own lenses: only those can be told to use a shorter shutter
+        }
     }
     @Published private(set) var nightProgress: Int = 0   // frames left while capturing (0 = idle)
     /// Portrait mode: depth / person matte saved with the photo, background blurred.
@@ -921,7 +925,7 @@ final class CameraModel: NSObject, ObservableObject {
         if captureMode == .video && bokehVideo { return .cinematic }
         if captureMode == .photo && portraitMode { return .portrait }
         if manualMode { return .physical }
-        if captureMode == .video ? antiFlicker || nativeVideo : moonMode || panMode || nativeLensesOnly { return .physical }
+        if captureMode == .video ? antiFlicker || nativeVideo : moonMode || panMode || nightMode || nativeLensesOnly { return .physical }
         return .virtual
     }
 
