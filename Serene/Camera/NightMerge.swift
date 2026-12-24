@@ -1,12 +1,16 @@
 import CoreImage
 import Vision
 
-/// Night mode: aligns several handheld frames to the first and averages them (less noise, same detail).
+/// Night mode: aligns several handheld frames to the first and averages them (less noise, same detail). People and cars that moved stay as in the first frame.
 enum NightMerge {
     static func merge(_ reference: CIImage, _ others: [CIImage]) -> CIImage {
         let ref = RecipeRenderer.normalized(reference)
         let e = ref.extent
-        guard let lerp = FilmKernels.lerp, !others.isEmpty else { return ref }
+        guard let still = FilmKernels.still, !others.isEmpty else { return ref }
+        // Compared slightly blurred, so noise doesn't count as movement.
+        let blur = Double(max(e.width, e.height)) / 900
+        func soft(_ i: CIImage) -> CIImage { i.clampedToExtent().applyingGaussianBlur(sigma: blur).cropped(to: e) }
+        let refSoft = soft(ref)
         // Alignment runs on small copies; the shift is scaled back up.
         let s = min(1, 1024 / max(e.width, e.height))
         let small = { (i: CIImage) in i.transformed(by: CGAffineTransform(scaleX: s, y: s)) }
@@ -29,7 +33,7 @@ enum NightMerge {
             let aligned = img.transformed(by: CGAffineTransform(translationX: t.tx / s, y: t.ty / s))
                 .clampedToExtent().cropped(to: e)
             count += 1
-            if let next = lerp.apply(extent: e, arguments: [acc, aligned, Float(1.0 / Double(count))]) {
+            if let next = still.apply(extent: e, arguments: [acc, aligned, refSoft, soft(aligned), Float(1.0 / Double(count))]) {
                 acc = next
             }
         }

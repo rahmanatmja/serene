@@ -247,8 +247,10 @@ final class PhotoLibrary {
                 if let old = Self.recipe(from: input) {
                     r.aspect = old.aspect; r.stamp = old.stamp; r.zoom = old.zoom
                     r.quarterTurns = old.quarterTurns; r.straighten = old.straighten
+                    r.cropZoom = old.cropZoom; r.cropX = old.cropX; r.cropY = old.cropY
                 } else {
                     r.aspect = nil; r.zoom = nil; r.quarterTurns = nil; r.straighten = nil
+                    r.cropZoom = nil; r.cropX = nil; r.cropY = nil
                 }
                 // Border caption uses this photo's own look name and date.
                 if r.border != nil && recipe.borderText != nil {

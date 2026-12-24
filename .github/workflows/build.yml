@@ -46,6 +46,9 @@ jobs:
       - name: Moon stacking check (made-up moon, must be right and quick)
         run: bash Checks/moon.sh
 
+      - name: Portrait blur check (no line where two blurs meet)
+        run: bash Checks/portrait.sh
+
       - name: Generate Xcode project
         run: xcodegen generate
 

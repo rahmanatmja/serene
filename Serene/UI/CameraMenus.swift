@@ -295,6 +295,16 @@ struct ModeSheet: View {
             row("cloud.moon", L("Clouds"), L("One longer photo as well, so the clouds around the moon show."),
                 on: camera.moonClouds) { camera.moonClouds.toggle() }
         }
+        if camera.panMode {
+            row("wind", L("Motion") + ": 1/\(Int((1 / CameraModel.panShutters[camera.panLevel]).rounded()))",
+                L("Tap to change: 1/30 gentle, 1/15 clear, 1/8 strong."), on: true) {
+                camera.panLevel = (camera.panLevel + 1) % CameraModel.panShutters.count
+            }
+        }
+        if !camera.moonMode && !camera.panMode && !camera.dualMode {
+            row("sun.horizon", L("Silhouette"), L("Exposes for the sky, buildings and people turn dark. Tap the viewfinder to switch it off."),
+                on: camera.silhouette) { camera.silhouette.toggle() }
+        }
         row("film", L("Film roll"),
             RollStore.shared.active.map { LF("%d of %d shots taken", $0.shots.count, $0.size) }
                 ?? L("Photos stay hidden until the roll is developed."),

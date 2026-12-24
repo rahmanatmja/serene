@@ -9,7 +9,7 @@ enum CaptureMode: String { case photo, video }
 
 /// What the strip under the shutter offers.
 enum ShootMode: String, CaseIterable, Identifiable {
-    case dualVideo, cinematic, video, photo, portrait, night, moon, dual
+    case dualVideo, cinematic, video, photo, portrait, night, panning, moon, dual
     var id: String { rawValue }
     var isVideo: Bool { self == .dualVideo || self == .cinematic || self == .video }
     var title: String {
@@ -20,6 +20,7 @@ enum ShootMode: String, CaseIterable, Identifiable {
         case .photo: return L("PHOTO")
         case .portrait: return L("PORTRAIT")
         case .night: return L("NIGHT")
+        case .panning: return L("PANNING")
         case .moon: return L("MOON")
         case .dual: return L("DUAL")
         }
@@ -229,16 +230,47 @@ final class CameraModel: NSObject, ObservableObject {
         }
     }
     /// Also take one longer photo, so the clouds around the moon show.
-    @Published var moonClouds = (UserDefaults.standard.object(forKey: "moonClouds") as? Bool) ?? true {
-        didSet { CameraModel.defaults.set(moonClouds, forKey: "moonClouds") }
+    @Published var moonClouds = (UserDefaults.standard.object(forKey: "moonClouds2") as? Bool) ?? false {
+        didSet { CameraModel.defaults.set(moonClouds, forKey: "moonClouds2") }
     }
     /// The moon is in the picture and well exposed.
     @Published private(set) var moonFound = false
 
+    // MARK: Panning
+    /// A slow shutter on purpose: follow something that moves, and everything around it becomes streaks.
+    @Published var panMode = false {
+        didSet {
+            guard panMode != oldValue else { return }
+            if panMode {
+                if manualMode { manualMode = false }
+                if colorLock { colorLock = false }
+                if doubleExposure { doubleExposure = false }
+                if silhouette { silhouette = false }
+            }
+            panTooBright = false
+            rebuildRig()
+        }
+    }
+    static let panShutters: [Double] = [1.0 / 30, 1.0 / 15, 1.0 / 8]
+    @Published var panLevel = (UserDefaults.standard.object(forKey: "panLevel") as? Int) ?? 1 {
+        didSet { CameraModel.defaults.set(panLevel, forKey: "panLevel") }
+    }
+    /// Too much light for the slow shutter that was asked for.
+    @Published private(set) var panTooBright = false
+
+    // MARK: Silhouette
+    /// Exposes for the sky; whatever stands in front of it turns dark.
+    @Published var silhouette = false {
+        didSet {
+            guard silhouette != oldValue else { return }
+            if silhouette { exposeForSky() } else { resetExposure(centre: true) }
+        }
+    }
+
     // MARK: Mode strip
     var shootMode: ShootMode {
         if captureMode == .video { return dualMode ? .dualVideo : bokehVideo ? .cinematic : .video }
-        return moonMode ? .moon : dualMode ? .dual : portraitMode ? .portrait : nightMode ? .night : .photo
+        return moonMode ? .moon : panMode ? .panning : dualMode ? .dual : portraitMode ? .portrait : nightMode ? .night : .photo
     }
     private var batching = false, rigChanged = false
 
@@ -254,6 +286,8 @@ final class CameraModel: NSObject, ObservableObject {
         if nightMode != (m == .night) { nightMode = m == .night }
         if m.isVideo && bokehVideo != (m == .cinematic) { bokehVideo = m == .cinematic }
         if moonMode != (m == .moon) { moonMode = m == .moon }
+        if panMode != (m == .panning) { panMode = m == .panning }
+        if silhouette { silhouette = false }
         if m == .moon && position == .front { position = .back; rigChanged = true }
         batching = false
         let kind: CaptureMode = m.isVideo ? .video : .photo
@@ -397,6 +431,7 @@ final class CameraModel: NSObject, ObservableObject {
                 if bokehVideo { bokehVideo = false }
                 if portraitMode { portraitMode = false }
                 if moonMode { moonMode = false }
+                if panMode { panMode = false }
             } else {
                 manualISO = nil; manualShutter = nil; manualKelvin = nil; manualFocus = nil
             }
@@ -476,6 +511,7 @@ final class CameraModel: NSObject, ObservableObject {
             if !doubleExposure { clearDoubleExposure() } else {
                 if dualMode { dualMode = false }
                 if moonMode { moonMode = false }
+                if panMode { panMode = false }
             }
         }
     }
@@ -678,8 +714,30 @@ final class CameraModel: NSObject, ObservableObject {
     private var lastMap: Portrait.Map?       // depthQueue
     /// Where the biggest face is (upright portrait frame), and when it was seen.
     private var _face: (at: CGPoint, time: Date)?
+    private var _person: (at: CGPoint, time: Date)?
+    private let finder = Portrait.SubjectFinder()       // meterQueue
+    private var finding = false                         // depthQueue
+    private var lastFind = Date.distantPast
+
+    /// Looks for people a few times a second while the live blur runs.
+    private func findSubject() {
+        guard !finding, Date().timeIntervalSince(lastFind) > 0.3, let frame = latestFrame else { return }
+        finding = true
+        lastFind = Date()
+        meterQueue.async { [weak self] in
+            guard let self else { return }
+            let p = self.finder.find(in: frame)
+            self.lock.lock()
+            self._person = p.map { ($0, Date()) }
+            self.lock.unlock()
+            self.finding = false
+        }
+    }
+
     private var recentFace: CGPoint? {
         lock.lock(); defer { lock.unlock() }
+        // A person (also from behind) before a face somewhere in the background.
+        if let p = _person, Date().timeIntervalSince(p.time) < 1.5 { return p.at }
         return _face.flatMap { Date().timeIntervalSince($0.time) < 1.5 ? $0.at : nil }
     }
     private var recordingNow: Bool {
@@ -863,7 +921,7 @@ final class CameraModel: NSObject, ObservableObject {
         if captureMode == .video && bokehVideo { return .cinematic }
         if captureMode == .photo && portraitMode { return .portrait }
         if manualMode { return .physical }
-        if captureMode == .video ? antiFlicker || nativeVideo : moonMode || nativeLensesOnly { return .physical }
+        if captureMode == .video ? antiFlicker || nativeVideo : moonMode || panMode || nativeLensesOnly { return .physical }
         return .virtual
     }
 
@@ -985,6 +1043,83 @@ final class CameraModel: NSObject, ObservableObject {
         t.resume()
     }
 
+    // MARK: Panning exposure (sessionQueue)
+    private var panTimer: DispatchSourceTimer?
+
+    private func updatePanLoop() {
+        let want = panMode && captureMode == .photo && rig == .physical && !dualOn
+        if !want {
+            guard panTimer != nil else { return }
+            panTimer?.cancel()
+            panTimer = nil
+            applyManualExposure()
+            return
+        }
+        guard panTimer == nil else { return }
+        let t = DispatchSource.makeTimerSource(queue: sessionQueue)
+        t.schedule(deadline: .now() + 0.4, repeating: 0.15)
+        t.setEventHandler { [weak self] in self?.panTick() }
+        panTimer = t
+        t.resume()
+    }
+
+    /// The shutter stays slow, ISO follows the light. Only in bright light the shutter has to get faster.
+    private func panTick() {
+        guard session.isRunning, let d = device, d.isExposureModeSupported(.custom), (try? d.lockForConfiguration()) != nil else { return }
+        defer { d.unlockForConfiguration() }
+        let f = d.activeFormat, now = CMTimeGetSeconds(d.exposureDuration)
+        guard now.isFinite, now > 0 else { return }
+        let wish = Self.panShutters[min(max(panLevel, 0), Self.panShutters.count - 1)]
+        let off = d.exposureMode == .custom ? max(min(Double(d.exposureTargetOffset - exposureBias) * 0.6, 1.5), -1.5) : 0
+        let need = now * Double(d.iso) * pow(2, -off)
+        let dur = min(max(min(wish, need / Double(f.minISO)), CMTimeGetSeconds(f.minExposureDuration)), CMTimeGetSeconds(f.maxExposureDuration))
+        let iso = min(max(Float(need / dur), f.minISO), f.maxISO)
+        let bright = dur < wish * 0.7
+        DispatchQueue.main.async { if self.panTooBright != bright { self.panTooBright = bright } }
+        if d.exposureMode == .custom && abs(off) < 0.06 && abs(now - dur) < dur * 0.03 { return }
+        d.setExposureModeCustom(duration: CMTime(seconds: dur, preferredTimescale: 1_000_000), iso: iso, completionHandler: nil)
+    }
+
+    // MARK: Silhouette
+    private func exposeForSky() {
+        guard let frame = latestFrame, !moonMode, !panMode else { silhouette = false; return }
+        rescueToken += 1
+        userFocusAt = .distantFuture        // faces don't change the exposure meanwhile
+        let front = mainIsFront
+        meterQueue.async {
+            // The brightest broad area, not a single lamp.
+            let e = frame.extent, w = 48, h = max(Int(48 * e.height / max(e.width, 1)), 16)
+            let small = Portrait.fit(frame.applyingGaussianBlur(sigma: Double(e.width) / 60).cropped(to: e), to: CGRect(x: 0, y: 0, width: w, height: h))
+            var px = [UInt8](repeating: 0, count: w * h * 4)
+            self.processingContext.render(small, toBitmap: &px, rowBytes: w * 4, bounds: CGRect(x: 0, y: 0, width: w, height: h),
+                                          format: .RGBA8, colorSpace: CGColorSpace(name: CGColorSpace.sRGB))
+            let n = 4
+            var best = (value: -1.0, x: w / 2, y: h / 4)
+            for y in stride(from: n, to: h - n, by: 2) {
+                for x in stride(from: n, to: w - n, by: 2) {
+                    var v: [Int] = []
+                    for j in -n...n { for i in -n...n { v.append(Int(px[((y + j) * w + x + i) * 4 + 1])) } }
+                    v.sort()
+                    let value = Double(v[v.count / 4]) * (1.1 - 0.4 * Double(y) / Double(h))
+                    if value > best.value { best = (value, x, y) }
+                }
+            }
+            let u = CGPoint(x: (Double(best.x) + 0.5) / Double(w), y: (Double(best.y) + 0.5) / Double(h))
+            let point = front ? CGPoint(x: u.y, y: u.x) : CGPoint(x: u.y, y: 1 - u.x)
+            self.sessionQueue.async {
+                guard let d = self.device, (try? d.lockForConfiguration()) != nil else { return }
+                if d.isExposurePointOfInterestSupported, d.isExposureModeSupported(.continuousAutoExposure) {
+                    d.exposurePointOfInterest = point
+                    d.exposureMode = .continuousAutoExposure
+                }
+                let b = max(-0.3, d.minExposureTargetBias)
+                d.setExposureTargetBias(b, completionHandler: nil)
+                d.unlockForConfiguration()
+                DispatchQueue.main.async { self.exposureBias = b; self.aeafLocked = false }
+            }
+        }
+    }
+
     // MARK: Moon exposure (sessionQueue)
     private var moonTimer: DispatchSourceTimer?
     private weak var moonDevice: AVCaptureDevice?
@@ -1047,7 +1182,7 @@ final class CameraModel: NSObject, ObservableObject {
                 d.setWhiteBalanceModeLocked(with: g, completionHandler: nil)
             }
         }
-        let target = min(max(0.62 * pow(2, exposureBias * 0.35), 0.25), 0.9)
+        let target = min(max(0.55 * pow(2, exposureBias * 0.35), 0.25), 0.85)
         if moonLight == 0 { moonLight = Double(f.minISO) / 125 }
         else if let s = spot {
             var k = s.level > 0.95 ? 0.35 : Double(pow(target / s.level, 2.2))
@@ -1203,6 +1338,7 @@ final class CameraModel: NSObject, ObservableObject {
             return
         }
         if moonMode { moonMode = false }
+        if silhouette { silhouette = false }
         position = position == .back ? .front : .back
         portraitFocus = nil
         lock.lock(); _focusAt = nil; _depth = nil; lock.unlock()
@@ -1364,6 +1500,8 @@ final class CameraModel: NSObject, ObservableObject {
         flickerTimer = nil
         moonTimer?.cancel()
         moonTimer = nil
+        panTimer?.cancel()
+        panTimer = nil
         _ = pendingPhotos.wait(timeout: .now() + 3)
         session.stopRunning()
         // Always a fresh one: the normal camera changes the formats in between, and a session with formats
@@ -1613,9 +1751,10 @@ final class CameraModel: NSObject, ObservableObject {
     /// Tap: focus + expose at a point (continuous), resets lock and bias.
     func focus(at devicePoint: CGPoint) {
         guard !moonMode else { return }
+        if silhouette { silhouette = false }
         userFocusAt = Date()
         rescueToken += 1
-        if !colorLock && !antiFlicker && manualISO == nil && manualShutter == nil {
+        if !panMode && !colorLock && !antiFlicker && manualISO == nil && manualShutter == nil {
             let up = mainIsFront ? CGPoint(x: devicePoint.y, y: devicePoint.x) : CGPoint(x: 1 - devicePoint.y, y: devicePoint.x)
             rescueHighlights(at: up, token: rescueToken)
         }
@@ -1629,7 +1768,7 @@ final class CameraModel: NSObject, ObservableObject {
                 device.focusPointOfInterest = devicePoint
                 if device.isFocusModeSupported(.continuousAutoFocus) { device.focusMode = .continuousAutoFocus }
             }
-            let keep = self.colorLockOn || byHand
+            let keep = self.colorLockOn || byHand || self.panTimer != nil
             if device.isExposurePointOfInterestSupported, !keep {
                 device.exposurePointOfInterest = devicePoint
                 if self.flickerTimer == nil || self.flickerBright, device.isExposureModeSupported(.continuousAutoExposure) {
@@ -1722,9 +1861,15 @@ final class CameraModel: NSObject, ObservableObject {
         toast = burstShots == 0 ? L("Burst off") : LF("Burst: %d photos", burstShots)
     }
 
-    func resetExposure() {
+    func resetExposure(centre: Bool = false) {
+        if centre { userFocusAt = .distantPast }
         sessionQueue.async {
             guard let device = self.device, (try? device.lockForConfiguration()) != nil else { return }
+            if centre, device.isExposurePointOfInterestSupported, device.exposureMode != .custom,
+               device.isExposureModeSupported(.continuousAutoExposure) {
+                device.exposurePointOfInterest = CGPoint(x: 0.5, y: 0.5)
+                device.exposureMode = .continuousAutoExposure
+            }
             device.setExposureTargetBias(0, completionHandler: nil)
             device.unlockForConfiguration()
             DispatchQueue.main.async { self.exposureBias = 0 }
@@ -1919,6 +2064,7 @@ final class CameraModel: NSObject, ObservableObject {
         applyTotalZoom(totalZoom)
         updateFlickerLoop()
         updateMoonLoop()
+        updatePanLoop()
         relockColor()
         lens.switched()
     }
@@ -2241,7 +2387,7 @@ final class CameraModel: NSObject, ObservableObject {
 
     /// One shot, or a burst of `burstShots`.
     private func fire() {
-        if burstShots > 0 && !doubleExposure && !dualLive && !moonMode { startBurst(limit: burstShots) } else { capture() }
+        if burstShots > 0 && !doubleExposure && !dualLive && !moonMode && !panMode { startBurst(limit: burstShots) } else { capture() }
     }
 
     func cancelCountdown() {
@@ -2299,7 +2445,7 @@ final class CameraModel: NSObject, ObservableObject {
     private func applyManualExposure() {
         let iso = manualISO, shutter = manualShutter
         sessionQueue.async {
-            guard self.moonTimer == nil, let d = self.device, (try? d.lockForConfiguration()) != nil else { return }
+            guard self.moonTimer == nil, self.panTimer == nil, let d = self.device, (try? d.lockForConfiguration()) != nil else { return }
             defer { d.unlockForConfiguration() }
             if iso == nil && shutter == nil {
                 if !self.colorLockOn, self.flickerTimer == nil, d.isExposureModeSupported(.continuousAutoExposure) { d.exposureMode = .continuousAutoExposure }
@@ -2461,7 +2607,7 @@ final class CameraModel: NSObject, ObservableObject {
 
     private func captureNight(recipe: FilmRecipe, mode: SaveMode, angle: CGFloat) {
         let inRoll = RollStore.shared.active != nil
-        let frames = 6
+        let frames = 10
         nightProgress = frames
         toast = L("Hold still…")
         sessionQueue.async {
@@ -2470,7 +2616,7 @@ final class CameraModel: NSObject, ObservableObject {
             }
             let collector = NightFrameCollector(count: frames) { [weak self] datas in
                 guard let self else { return }
-                DispatchQueue.main.async { self.nightProgress = 0; self.nightCollector = nil }
+                DispatchQueue.main.async { self.nightProgress = 0; self.nightCollector = nil; self.applyManualExposure() }
                 guard !datas.isEmpty else {
                     DispatchQueue.main.async { self.isCapturing = false; self.toast = L("Night photo failed") }
                     return
@@ -2494,10 +2640,12 @@ final class CameraModel: NSObject, ObservableObject {
                 DispatchQueue.main.async { self?.nightProgress = left }
             }
             DispatchQueue.main.sync { self.nightCollector = collector }
-            for _ in 0..<frames {
+            let shoot = {
+              for _ in 0..<frames {
                 let st: AVCapturePhotoSettings = self.photoOutput.availablePhotoCodecTypes.contains(.hevc)
                     ? AVCapturePhotoSettings(format: [AVVideoCodecKey: AVVideoCodecType.hevc]) : AVCapturePhotoSettings()
-                st.photoQualityPrioritization = .balanced
+                // Plain photos: the merging happens here, without the phone's smearing noise reduction.
+                st.photoQualityPrioritization = .speed
                 st.flashMode = .off
                 ShutterFeedback.silenceSystemSound(st, on: self.photoOutput)
                 if let d = self.device?.activeFormat.supportedMaxPhotoDimensions.min(by: {
@@ -2505,7 +2653,20 @@ final class CameraModel: NSObject, ObservableObject {
                     st.maxPhotoDimensions = d
                 }
                 self.photoOutput.capturePhoto(with: st, delegate: collector)
+              }
             }
+            // Shorter exposures at a higher ISO: hands and people blur less, ten photos take care of the noise.
+            guard self.panTimer == nil, let d = self.device, d.isExposureModeSupported(.custom), d.exposureMode != .custom,
+                  !self.colorLockOn, (try? d.lockForConfiguration()) != nil else { shoot(); return }
+            let f = d.activeFormat, now = CMTimeGetSeconds(d.exposureDuration), light = now * Double(d.iso)
+            let tele = d.deviceType == .builtInTelephotoCamera
+            let short = tele ? 1.0 / 100 : 1.0 / 50
+            guard now > short * 1.1, light.isFinite else { d.unlockForConfiguration(); shoot(); return }
+            let iso = min(light / short, Double(f.maxISO) * 0.7)
+            let dur = min(light / iso, now)
+            d.setExposureModeCustom(duration: CMTime(seconds: dur, preferredTimescale: 1_000_000),
+                                    iso: min(max(Float(light / dur), f.minISO), f.maxISO)) { _ in self.sessionQueue.async { shoot() } }
+            d.unlockForConfiguration()
         }
     }
 
@@ -2553,7 +2714,7 @@ final class CameraModel: NSObject, ObservableObject {
             let clouds: (MoonCapture) -> Bool = { capture in
                 guard same(), (try? d.lockForConfiguration()) != nil else { return false }
                 let f = d.activeFormat
-                let light = CMTimeGetSeconds(d.exposureDuration) * Double(d.iso) * 40
+                let light = CMTimeGetSeconds(d.exposureDuration) * Double(d.iso) * 45
                 let dur = 1.0 / 25, iso = min(max(light / dur, Double(f.minISO)), min(Double(f.maxISO), 1600))
                 d.setExposureModeCustom(duration: CMTime(seconds: min(dur, max(light / Double(f.minISO), 1.0 / 1000)), preferredTimescale: 1_000_000), iso: Float(iso)) { _ in
                     self.sessionQueue.async {
@@ -2608,7 +2769,16 @@ final class CameraModel: NSObject, ObservableObject {
                 processor.processPicture(picture, info: info)
             }
             DispatchQueue.main.async { self.moonCapture = capture }
-            capture.start()
+            // A stop darker than it looks: the bright plains keep their detail, twelve photos take care of the noise.
+            let f = d.activeFormat
+            let light = CMTimeGetSeconds(d.exposureDuration) * Double(d.iso) * 0.55
+            let iso = max(Double(d.iso) * 0.55, Double(f.minISO))
+            let dur = min(max(light / iso, CMTimeGetSeconds(f.minExposureDuration)), 1.0 / 50)
+            guard d.isExposureModeSupported(.custom), light.isFinite, light > 0, (try? d.lockForConfiguration()) != nil else { capture.start(); return }
+            d.setExposureModeCustom(duration: CMTime(seconds: dur, preferredTimescale: 1_000_000), iso: Float(iso)) { _ in
+                self.sessionQueue.async { capture.start() }
+            }
+            d.unlockForConfiguration()
         }
     }
 
@@ -2637,6 +2807,7 @@ final class CameraModel: NSObject, ObservableObject {
         } else {
             shotSettings.portraitBlur = 0
         }
+        if silhouette { shotSettings.shadows = max(shotSettings.shadows - 0.35, -1) }
         let recipe = FilmRecipe(lookID: look.id, settings: shotSettings,
                                 stamp: dateStamp ? DateStamp.text() : nil,
                                 aspect: aspect,
@@ -2684,7 +2855,8 @@ final class CameraModel: NSObject, ObservableObject {
                 photoSettings = processedFormat.map { AVCapturePhotoSettings(format: $0) } ?? AVCapturePhotoSettings()
             }
             guard let photoSettings else { return }
-            photoSettings.photoQualityPrioritization = burst ? .speed : .quality
+            // Panning: exactly one slow photo; fusing several would take the streaks away again.
+            photoSettings.photoQualityPrioritization = burst || self.panTimer != nil ? .speed : .quality
             if burst, let small = self.device?.activeFormat.supportedMaxPhotoDimensions.min(by: {
                 Int($0.width) * Int($0.height) < Int($1.width) * Int($1.height)
             }) {
@@ -2891,7 +3063,7 @@ extension CameraModel: AVCaptureMetadataOutputObjectsDelegate {
                 locked = self.aeafLocked
                 manual = self.manualISO != nil || self.manualShutter != nil
             }
-            guard !locked, !manual, !self.colorLockOn, !self.isCine, self.flickerTimer == nil,
+            guard !locked, !manual, !self.colorLockOn, !self.isCine, self.flickerTimer == nil, self.panTimer == nil,
                   (try? d.lockForConfiguration()) != nil else { return }
             if d.isExposurePointOfInterestSupported, d.isExposureModeSupported(.continuousAutoExposure) {
                 d.exposurePointOfInterest = p
@@ -2911,6 +3083,7 @@ extension CameraModel: AVCaptureDepthDataOutputDelegate {
     func depthDataOutput(_ output: AVCaptureDepthDataOutput, didOutput depthData: AVDepthData,
                          timestamp: CMTime, connection: AVCaptureConnection) {
         guard var map = Portrait.liveMap(depthData, front: position == .front) else { return }
+        findSubject()
         map.settle(with: lastMap)
         lastMap = map
         lock.lock()

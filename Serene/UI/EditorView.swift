@@ -25,6 +25,12 @@ final class EditorModel: ObservableObject {
     @Published var aspect: Double? { didSet { schedule() } }
     @Published var quarterTurns = 0 { didSet { schedule() } }
     @Published var straighten: Double = 0 { didSet { schedule() } }
+    /// Free crop (see FilmRecipe).
+    @Published var cropZoom: Double = 1 { didSet { schedule() } }
+    @Published var cropX: Double = 0 { didSet { schedule() } }
+    @Published var cropY: Double = 0 { didSet { schedule() } }
+    /// The straighten slider is being moved (fine grid).
+    @Published var levelling = false
     @Published var detecting = false
     /// Person matte / depth saved with the photo (portrait blur), if any.
     @Published var hasDepth = false
@@ -94,6 +100,9 @@ final class EditorModel: ObservableObject {
             self.seed = recipe?.seed ?? Int.random(in: 0..<1000)
             self.quarterTurns = recipe?.quarterTurns ?? 0
             self.straighten = recipe?.straighten ?? 0
+            self.cropZoom = recipe?.cropZoom ?? 1
+            self.cropX = recipe?.cropX ?? 0
+            self.cropY = recipe?.cropY ?? 0
             self.border = recipe?.border
             self.savedBorderText = recipe?.borderText
             self.borderInfo = recipe?.borderText != nil
@@ -116,6 +125,8 @@ final class EditorModel: ObservableObject {
         FilmRecipe(lookID: look.id, settings: settings, stamp: stamp, aspect: aspect, zoom: zoom, seed: seed,
                    quarterTurns: quarterTurns == 0 ? nil : quarterTurns,
                    straighten: abs(straighten) < 0.05 ? nil : straighten,
+                   cropZoom: cropZoom > 1.001 ? cropZoom : nil,
+                   cropX: abs(cropX) > 0.001 ? cropX : nil, cropY: abs(cropY) > 0.001 ? cropY : nil,
                    border: border,
                    borderText: border == FilmBorder.info.rawValue && borderInfo
                        ? InfoCaption.make(look: look.name, properties: photoProperties, date: captionDate)
@@ -131,6 +142,7 @@ final class EditorModel: ObservableObject {
     /// Depth is there and the photo isn't turned or framed (then the tap can be mapped back exactly).
     var canRefocus: Bool {
         hasDepth && settings.portraitBlur > 0.01 && border == nil && quarterTurns % 4 == 0 && abs(straighten) < 0.05
+            && cropZoom < 1.001 && abs(cropX) < 0.001 && abs(cropY) < 0.001
     }
 
     /// `p`: 0…1 in the shown picture (which may be a centre crop of the photo).
@@ -145,6 +157,19 @@ final class EditorModel: ObservableObject {
         settings.focusY = Double(((e.height - h) / 2 + p.y * h) / e.height)
     }
 
+    /// Moves the crop with the finger. `dx`, `dy`: part of the shown picture's width / height.
+    func moveCrop(from start: (x: Double, y: Double), dx: Double, dy: Double) {
+        guard let proxy else { return }
+        var r = recipe
+        r.aspect = nil
+        var e = RecipeRenderer.geometry(proxy, recipe: r).extent.size
+        if let z = zoom, z > 1.001 { e.width /= CGFloat(z); e.height /= CGFloat(z) }
+        let s = RecipeRenderer.cropSize(e, aspect: aspect, zoom: cropZoom)
+        let roomX = Double(e.width - s.width) / 2, roomY = Double(e.height - s.height) / 2
+        cropX = roomX < 1 ? 0 : min(max(start.x - dx * Double(s.width) / roomX, -1), 1)
+        cropY = roomY < 1 ? 0 : min(max(start.y - dy * Double(s.height) / roomY, -1), 1)
+    }
+
     func rotate() {
         quarterTurns = (quarterTurns + 1) % 4
         if let a = aspect { aspect = 1 / a }
@@ -153,6 +178,9 @@ final class EditorModel: ObservableObject {
     func resetGeometry() {
         quarterTurns = 0
         straighten = 0
+        cropZoom = 1
+        cropX = 0
+        cropY = 0
     }
 
     /// Finds the horizon (like Photos' auto straighten) and levels it.
@@ -162,6 +190,7 @@ final class EditorModel: ObservableObject {
         var r = recipe
         r.straighten = nil
         r.zoom = nil
+        r.cropZoom = nil
         r.aspect = nil
         let img = RecipeRenderer.geometry(proxy, recipe: r)
         queue.async {
@@ -287,7 +316,9 @@ struct EditorView: View {
                     Image(uiImage: showOriginal ? (model.before ?? img) : img).resizable().scaledToFit()
                         .overlay {
                             // Portrait photos: tap to choose what is sharp.
-                            if model.canRefocus {
+                            if tab == .crop {
+                                CropOverlay(model: model)
+                            } else if model.canRefocus {
                                 GeometryReader { g in
                                     Color.clear.contentShape(Rectangle()).onTapGesture { p in
                                         UISelectionFeedbackGenerator().selectionChanged()
@@ -316,7 +347,7 @@ struct EditorView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .clipped()
             .contentShape(Rectangle())
-            .onLongPressGesture(minimumDuration: 60, maximumDistance: 40, pressing: { down in
+            .onLongPressGesture(minimumDuration: 60, maximumDistance: 12, pressing: { down in
                 if down { UISelectionFeedbackGenerator().selectionChanged() }
                 showOriginal = down
             }, perform: {})
@@ -346,6 +377,51 @@ struct EditorView: View {
         .background(Color.black.ignoresSafeArea())
         .foregroundStyle(.white)
         .onAppear { model.load(source) }
+    }
+}
+
+/// Crop tab, over the picture: grid, drag to move, pinch to zoom.
+struct CropOverlay: View {
+    @ObservedObject var model: EditorModel
+    @State private var start: (x: Double, y: Double)?
+    @State private var startZoom: Double?
+
+    var body: some View {
+        GeometryReader { g in
+            ZStack {
+                // While levelling a finer grid, to hold against a horizon or a wall.
+                if model.levelling { lines(g.size, 9).stroke(.white.opacity(0.28), lineWidth: 0.5) }
+                lines(g.size, 3).stroke(.black.opacity(0.35), lineWidth: 2)
+                lines(g.size, 3).stroke(.white.opacity(0.75), lineWidth: 0.8)
+                Rectangle().stroke(.white, lineWidth: 1.5)
+                Color.clear.contentShape(Rectangle())
+            }
+            .gesture(
+                DragGesture(minimumDistance: 2)
+                    .onChanged { v in
+                        if start == nil { start = (model.cropX, model.cropY) }
+                        guard let start else { return }
+                        model.moveCrop(from: start, dx: v.translation.width / max(g.size.width, 1), dy: v.translation.height / max(g.size.height, 1))
+                    }
+                    .onEnded { _ in start = nil }
+                    .simultaneously(with: MagnifyGesture()
+                        .onChanged { v in
+                            if startZoom == nil { startZoom = model.cropZoom }
+                            model.cropZoom = min(max((startZoom ?? 1) * v.magnification, 1), 8)
+                        }
+                        .onEnded { _ in startZoom = nil; start = nil })
+            )
+        }
+    }
+
+    private func lines(_ s: CGSize, _ n: Int) -> Path {
+        Path { p in
+            for i in 1..<n {
+                let x = s.width * CGFloat(i) / CGFloat(n), y = s.height * CGFloat(i) / CGFloat(n)
+                p.move(to: CGPoint(x: x, y: 0)); p.addLine(to: CGPoint(x: x, y: s.height))
+                p.move(to: CGPoint(x: 0, y: y)); p.addLine(to: CGPoint(x: s.width, y: y))
+            }
+        }
     }
 }
 
@@ -382,7 +458,7 @@ struct CropPanel: View {
                 Text(String(format: "%+.1f°", model.straighten))
                     .font(.system(size: 13, weight: .semibold).monospacedDigit())
                     .frame(width: 54)
-                Slider(value: $model.straighten, in: -15...15, step: 0.1)
+                Slider(value: $model.straighten, in: -15...15, step: 0.1) { model.levelling = $0 }
                     .tint(.yellow)
             }
             .padding(.horizontal, 20)

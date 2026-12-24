@@ -93,6 +93,7 @@ namespace coreimage {
     float4 serene_coc(sample_t d, float focus, float scale, float amount) {
         float x = (focus - d.r) / max(scale, 0.01);
         float m = clamp((abs(x) - 0.10) * 1.25, 0.0, 1.0) * amount;
+        if (x < 0.0) { m *= 0.8; }      // in front of the focus: a little gentler
         float v = 0.5 + 0.5 * sign(x) * m;
         return float4(v, v, v, 1.0);
     }
@@ -122,45 +123,117 @@ namespace coreimage {
         return float4(coc.r * k, k, 0.0, 1.0);
     }
 
+    /// How far out of focus, 0...1 (1 = the full blur of this lens).
+    float4 serene_cocabs(sample_t coc, float amount) {
+        float v = clamp(abs(coc.r - 0.5) * 2.0 / max(amount, 0.02), 0.0, 1.0);
+        return float4(v, v, v, 1.0);
+    }
+
     /// Exact outline: the subject is sharp, and right next to it the background has the background's own blur.
-    float4 serene_cocfix(sample_t coc, sample_t matte, sample_t grown, sample_t around) {
-        float m = smoothstep(0.3, 0.7, matte.r);
+    /// away: the least blur close by; people far behind the subject are not kept sharp by the mask.
+    float4 serene_cocfix(sample_t coc, sample_t matte, sample_t grown, sample_t around, sample_t away) {
+        float here = 1.0 - smoothstep(0.35, 0.7, away.r);
+        float m = smoothstep(0.3, 0.7, matte.r) * here;
         float back = around.g > 0.02 ? around.r / around.g : coc.r;
-        float v = mix(coc.r, back, clamp(grown.r, 0.0, 1.0) * (1.0 - m));
+        float v = mix(coc.r, back, clamp(grown.r, 0.0, 1.0) * here * (1.0 - m));
         v = mix(v, 0.5, m);
         return float4(v, v, v, 1.0);
     }
 
-    /// Lens blur: a disc of samples as wide as the blur of what they come from.
-    /// Sharp things never smear into the background, and the background never creeps over a sharp edge.
-    float4 serene_bokeh(sampler src, sampler coc, float R, float taps, destination dest) {
+    // Lens blur in two layers: what is behind the focus, and what is in front of it. They are blurred
+    // separately and stacked, so no sharp line is left where one meets the other.
+    // R = widest blur in pixels; the blur map is 0.5 in focus, up to 1 behind, down to 0 in front.
+    float serene_lamp(float3 c) { return 1.0 + 5.0 * smoothstep(0.6, 1.0, dot(c, float3(0.2126, 0.7152, 0.0722))); }
+
+    /// Small disc within one layer: prepares the picture (and fills gaps) for the wide ones.
+    float4 serene_within(sampler src, sampler coc, float R, float size, float taps, destination dest) {
         float2 p = dest.coord();
         float4 base = src.sample(src.transform(p));
         float c0 = (coc.sample(coc.transform(p)).r - 0.5) * 2.0;
         float r0 = abs(c0) * R;
-        float3 sum = base.rgb;
-        float total = 1.0;
+        float3 sum = base.rgb * 0.001;
+        float total = 0.001;
         int n = int(taps);
         for (int i = 0; i < n; i++) {
-            float r = sqrt((float(i) + 0.5) / taps) * R;
+            float r = sqrt((float(i) + 0.5) / taps) * size;
             float a = float(i) * 2.39996323;
             float2 q = p + float2(cos(a), sin(a)) * r;
             float c1 = (coc.sample(coc.transform(q)).r - 0.5) * 2.0;
-            float r1 = abs(c1) * R;
-            if (c1 > c0) { r1 = min(r1, r0); }     // it is further away than this point
+            if (c1 * c0 <= 0.0) { continue; }
             float3 s = src.sample(src.transform(q)).rgb;
-            float w = smoothstep(r - 1.0, r + 1.0, r1);
-            w *= 1.0 + 5.0 * smoothstep(0.75, 1.0, dot(s, float3(0.2126, 0.7152, 0.0722)));   // lamps become discs
+            float w = smoothstep(r - 1.0, r + 1.0, min(abs(c1) * R, r0)) * serene_lamp(s);
             sum += s * w;
             total += w;
         }
         return float4(sum / total, base.a);
     }
 
-    /// Sharp where in focus, blurred elsewhere (the blur is computed at a lower resolution).
-    float4 serene_bokehmix(sample_t sharp, sample_t blurred, sample_t coc, float R) {
-        float r = abs(coc.r - 0.5) * 2.0 * R;
-        return float4(mix(sharp.rgb, blurred.rgb, smoothstep(0.5, 3.5, r)), sharp.a);
+    /// Everything behind the focus; also filled in under the edge of what stands in front.
+    float4 serene_far(sampler src, sampler coc, float R, float taps, destination dest) {
+        float2 p = dest.coord();
+        float4 base = src.sample(src.transform(p));
+        float c0 = (coc.sample(coc.transform(p)).r - 0.5) * 2.0;
+        float r0 = abs(c0) * R;
+        float3 sum = base.rgb * 0.001;
+        float total = 0.001;
+        int n = int(taps);
+        for (int i = 0; i < n; i++) {
+            float r = sqrt((float(i) + 0.5) / taps) * R;
+            float a = float(i) * 2.39996323;
+            float2 q = p + float2(cos(a), sin(a)) * r;
+            float c1 = (coc.sample(coc.transform(q)).r - 0.5) * 2.0;
+            if (c1 <= 0.0) { continue; }
+            float r1 = c1 * R;
+            if (c0 > 0.0) { r1 = min(r1, r0 + 1.0); }
+            float3 s = src.sample(src.transform(q)).rgb;
+            float w = smoothstep(r - 1.0, r + 1.0, r1) * serene_lamp(s);
+            sum += s * w;
+            total += w;
+        }
+        return float4(sum / total, 1.0);
+    }
+
+    /// Everything in front of the focus: spreads over its own edge and thins out there (premultiplied).
+    float4 serene_near(sampler src, sampler coc, float R, float taps, destination dest) {
+        float2 p = dest.coord();
+        float4 base = src.sample(src.transform(p));
+        float3 sum = base.rgb * 0.0001;
+        float total = 0.0001;
+        float cover = 0.0;
+        int n = int(taps);
+        for (int i = 0; i < n; i++) {
+            float r = sqrt((float(i) + 0.5) / taps) * R;
+            float a = float(i) * 2.39996323;
+            float2 q = p + float2(cos(a), sin(a)) * r;
+            float c1 = (coc.sample(coc.transform(q)).r - 0.5) * 2.0;
+            if (c1 >= 0.0) { continue; }
+            float r1 = -c1 * R;
+            float3 s = src.sample(src.transform(q)).rgb;
+            float w = smoothstep(r - 1.0, r + 1.0, r1) * smoothstep(0.0, 0.06, -c1) * (R * R / max(r1 * r1, 4.0)) / taps;
+            cover += w;
+            w *= serene_lamp(s);
+            sum += s * w;
+            total += w;
+        }
+        float k = clamp(cover * 2.0, 0.0, 1.0);
+        return float4(sum / total * k, k);
+    }
+
+    /// Sharp picture, background over it, foreground on top (the layers come from a smaller picture).
+    float4 serene_layers(sample_t sharp, sample_t behind, sample_t front, sample_t coc, float R) {
+        float c = (coc.r - 0.5) * 2.0;
+        float3 out = mix(sharp.rgb, behind.rgb, smoothstep(0.5, 3.5, c * R));
+        float k = max(clamp(front.a, 0.0, 1.0), smoothstep(0.5, 3.5, -c * R));
+        float3 f = front.a > 0.001 ? front.rgb / front.a : out;
+        return float4(mix(out, f, k), sharp.a);
+    }
+
+    /// Night mode, running average that leaves out what moved: where the new frame differs from the first one
+    /// (both slightly blurred), it counts less.
+    float4 serene_still(sample_t acc, sample_t b, sample_t softA, sample_t softB, float t) {
+        float3 d = sqrt(max(softA.rgb, 0.0)) - sqrt(max(softB.rgb, 0.0));
+        float w = t * (1.0 - smoothstep(0.05, 0.13, length(d)));
+        return float4(mix(acc.rgb, b.rgb, w), 1.0);
     }
 
     /// Running average for night mode: a + (b - a) * t.

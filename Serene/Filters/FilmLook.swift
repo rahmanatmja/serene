@@ -94,6 +94,10 @@ struct FilmRecipe: Codable, Equatable {
     /// Geometry from the editor: quarter turns, straighten angle (degrees), crop aspect override.
     var quarterTurns: Int? = nil
     var straighten: Double? = nil
+    /// Free crop: how far it is zoomed in (1 = as big as fits) and where it sits (-1...1, 0 = middle; y down).
+    var cropZoom: Double? = nil
+    var cropX: Double? = nil
+    var cropY: Double? = nil
     /// Border style (FilmBorder raw value) and the text printed on it.
     var border: String? = nil
     var borderText: String? = nil
@@ -151,6 +155,8 @@ struct FilmLook: Identifiable, Equatable, Hashable {
                  defaults: FilmSettings(fade: 0.1, vignette: 0.25, lightLeak: 0.15)),
         FilmLook(id: "cinestill_800t", name: "800T", lutName: "cinestill_800t",
                  defaults: FilmSettings(vignette: 0.25, grainType: "push")),
+        FilmLook(id: "golden_night", name: "Golden Night", lutName: "golden_night",
+                 defaults: FilmSettings(vignette: 0.15, bloom: 0.12)),
         FilmLook(id: "ccd_2005", name: "CCD", lutName: "ccd_2005",
                  defaults: FilmSettings(contrast: 0.1, vignette: 0.1)),
         FilmLook(id: "acros", name: "Acros", lutName: "acros",

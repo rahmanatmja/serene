@@ -249,8 +249,8 @@ enum Portrait {
         let k = 1024 / max(e.width, e.height)
         let mid = CGRect(x: 0, y: 0, width: (e.width * k).rounded(), height: (e.height * k).rounded())
         var m = edges(c, guide: fit(scaled(img, k), to: mid), in: mid, cells: map.w)
-        if let outline { m = fix(m, outline: fit(outline, to: mid)) }
-        return blur(img, coc: fit(m, to: e), work: 1500, taps: 150)
+        if let outline { m = fix(m, outline: fit(outline, to: mid), amount: Float(settings.portraitBlur)) }
+        return blur(img, coc: fit(m, to: e), work: 1500, taps: 110)
     }
 
     /// Viewfinder and film: same blur, less work. `depth` already covers `img`.
@@ -260,7 +260,7 @@ enum Portrait {
         let k = 512 / max(e.width, e.height)
         let mid = CGRect(x: 0, y: 0, width: (e.width * k).rounded(), height: (e.height * k).rounded())
         let m = edges(c, guide: fit(scaled(img, k), to: mid), in: mid, cells: cells)
-        return blur(img, coc: fit(m, to: e), work: 720, taps: 48)
+        return blur(img, coc: fit(m, to: e), work: 640, taps: 40)
     }
 
     private static func scaled(_ img: CIImage, _ k: CGFloat) -> CIImage {
@@ -277,31 +277,83 @@ enum Portrait {
         return out
     }
 
-    private static func fix(_ c: CIImage, outline: CIImage) -> CIImage {
+    private static func fix(_ c: CIImage, outline: CIImage, amount: Float) -> CIImage {
         let e = c.extent, s = Double(max(e.width, e.height))
         let grown = outline.clampedToExtent().applyingFilter("CIMorphologyMaximum", parameters: [kCIInputRadiusKey: s * 0.012])
             .applyingGaussianBlur(sigma: s * 0.003).cropped(to: e)
         guard let out = FilmKernels.cocOut?.apply(extent: e, arguments: [c, grown]) else { return c }
         let around = out.clampedToExtent().applyingGaussianBlur(sigma: s * 0.02).cropped(to: e)
-        return FilmKernels.cocFix?.apply(extent: e, arguments: [c, outline, grown, around]) ?? c
+        guard let blurred = FilmKernels.cocAbs?.apply(extent: e, arguments: [c, amount]) else { return c }
+        let away = blurred.clampedToExtent().applyingFilter("CIMorphologyMinimum", parameters: [kCIInputRadiusKey: s * 0.015])
+            .applyingGaussianBlur(sigma: s * 0.004).cropped(to: e)
+        return FilmKernels.cocFix?.apply(extent: e, arguments: [c, outline, grown, around, away]) ?? c
     }
 
     /// `work`: longest side the blur is computed at.
     private static func blur(_ img: CIImage, coc: CIImage, work: CGFloat, taps: Float) -> CIImage {
-        guard let bokeh = FilmKernels.bokeh, let mix = FilmKernels.bokehMix else { return img }
+        guard let within = FilmKernels.within, let farKernel = FilmKernels.far, let nearKernel = FilmKernels.near,
+              let layers = FilmKernels.layers else { return img }
         let e = img.extent
         let radius = max(e.width, e.height) / 42
         let k = min(work / max(e.width, e.height), 1)
         let r = CGRect(x: 0, y: 0, width: (e.width * k).rounded(), height: (e.height * k).rounded())
-        let a = fit(scaled(img, k), to: r), c = fit(coc, to: r)
+        let a = fit(scaled(img, k), to: r), c = fit(coc, to: r).clampedToExtent()
         let R = radius * k
-        func pass(_ i: CIImage, _ size: CGFloat, _ n: Float) -> CIImage? {
-            bokeh.apply(extent: r, roiCallback: { _, q in q.insetBy(dx: -size - 2, dy: -size - 2) },
-                        arguments: [i.clampedToExtent(), c.clampedToExtent(), Float(size), n])
+        // Distance between two samples of the wide disc: a small disc of that size first, a soft touch after.
+        let gap = max(R * 2.2 / CGFloat(taps).squareRoot(), 1.5)
+        func reach(_ d: CGFloat) -> CIKernelROICallback { { _, q in q.insetBy(dx: -d - 2, dy: -d - 2) } }
+        guard let pre = within.apply(extent: r, roiCallback: reach(gap), arguments: [a.clampedToExtent(), c, Float(R), Float(gap), Float(12)]),
+              let far = farKernel.apply(extent: r, roiCallback: reach(R), arguments: [pre.clampedToExtent(), c, Float(R), taps]),
+              let near = nearKernel.apply(extent: r, roiCallback: reach(R), arguments: [pre.clampedToExtent(), c, Float(R), taps]) else { return img }
+        let behind = far.clampedToExtent().applyingGaussianBlur(sigma: Double(gap) * 0.3).cropped(to: r)
+        let front = near.clampedToExtent().applyingGaussianBlur(sigma: Double(gap) * 0.45).cropped(to: r)
+        return layers.apply(extent: e, arguments: [img, fit(behind, to: e), fit(front, to: e), coc, Float(radius)])?.cropped(to: e) ?? img
+    }
+
+    // MARK: Who the photo is about
+    /// People in the viewfinder, also from behind or the side. Keeps the same person as long as they are there.
+    final class SubjectFinder {
+        private var last: CGRect?
+        private var lastSeen = Date.distantPast
+        private let request: VNDetectHumanRectanglesRequest = {
+            let r = VNDetectHumanRectanglesRequest()
+            r.upperBodyOnly = false
+            return r
+        }()
+
+        func reset() { last = nil }
+
+        /// Chest of the main person (0…1 from the top-left), if there is one.
+        func find(in frame: CIImage) -> CGPoint? {
+            let img = RecipeRenderer.normalized(frame), k = 640 / max(img.extent.width, img.extent.height)
+            try? VNImageRequestHandler(ciImage: img.transformed(by: CGAffineTransform(scaleX: k, y: k)), options: [:]).perform([request])
+            let people = (request.results ?? []).filter { $0.confidence > 0.4 }.map(\.boundingBox).filter { $0.width * $0.height > 0.015 }
+            func overlap(_ a: CGRect, _ b: CGRect) -> CGFloat {
+                let i = a.intersection(b)
+                guard !i.isNull else { return 0 }
+                let s = i.width * i.height
+                return s / (a.width * a.height + b.width * b.height - s)
+            }
+            // The biggest is the nearest; a little better in the middle.
+            func score(_ r: CGRect) -> CGFloat { r.width * r.height * (1 - 0.6 * abs(r.midX - 0.5)) }
+            var pick: CGRect?
+            if let last { pick = people.filter { overlap($0, last) > 0.25 }.max { overlap($0, last) < overlap($1, last) } }
+            // Someone much bigger walks in: they are the subject now.
+            if let best = people.max(by: { score($0) < score($1) }), pick == nil || score(best) > score(pick!) * 2.5 {
+                if pick != nil || last == nil || Date().timeIntervalSince(lastSeen) > 0.8 { pick = best }
+            }
+            guard let r = pick else {
+                if Date().timeIntervalSince(lastSeen) > 1.5 { last = nil }
+                return last.map(Self.chest)
+            }
+            last = r
+            lastSeen = Date()
+            return Self.chest(r)
         }
-        // The second, small disc fills the gaps between the samples of the first.
-        guard let one = pass(a, R, taps), let two = pass(one, max(R * 2.2 / CGFloat(taps).squareRoot(), 1.5), 16) else { return img }
-        return mix.apply(extent: e, arguments: [img, fit(two, to: e), coc, Float(radius)])?.cropped(to: e) ?? img
+
+        private static func chest(_ r: CGRect) -> CGPoint {
+            CGPoint(x: min(max(r.midX, 0.02), 0.98), y: min(max(1 - (r.minY + r.height * 0.68), 0.02), 0.98))
+        }
     }
 
     static func fit(_ img: CIImage, to e: CGRect) -> CIImage {

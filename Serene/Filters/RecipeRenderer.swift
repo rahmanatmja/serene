@@ -12,7 +12,7 @@ enum RecipeRenderer {
         }
         var img = geometry(start, recipe: recipe)
         if let z = recipe.zoom, z > 1.001 { img = zoomCrop(img, factor: z) }
-        if let a = recipe.aspect { img = crop(img, aspect: a) }
+        img = crop(img, recipe: recipe)
         var out = FilmPipeline.apply(img, look: FilmLook.find(recipe.lookID), settings: recipe.settings,
                                      grainSeed: seed, effectSeed: recipe.seed ?? 0)
         if let stamp = recipe.stamp, !stamp.isEmpty { out = DateStamp.apply(stamp, to: out) }
@@ -26,7 +26,7 @@ enum RecipeRenderer {
     static func framing(_ base: CIImage, recipe: FilmRecipe) -> CIImage {
         var img = geometry(normalized(base), recipe: recipe)
         if let z = recipe.zoom, z > 1.001 { img = zoomCrop(img, factor: z) }
-        if let a = recipe.aspect { img = crop(img, aspect: a) }
+        img = crop(img, recipe: recipe)
         return img
     }
 
@@ -64,6 +64,26 @@ enum RecipeRenderer {
         let rect = CGRect(x: e.minX + ((e.width - w) / 2).rounded(), y: e.minY + ((e.height - h) / 2).rounded(),
                           width: w, height: h)
         return normalized(img.cropped(to: rect))
+    }
+
+    /// Size of the crop inside a picture.
+    static func cropSize(_ e: CGSize, aspect: Double?, zoom: Double) -> CGSize {
+        var w = e.width, h = e.height
+        if let a = aspect, a > 0 {
+            if w / h > CGFloat(a) { w = h * CGFloat(a) } else { h = w / CGFloat(a) }
+        }
+        let z = CGFloat(max(zoom, 1))
+        return CGSize(width: max((w / z).rounded(), 8), height: max((h / z).rounded(), 8))
+    }
+
+    /// Ratio, zoom and position from the editor.
+    static func crop(_ img: CIImage, recipe: FilmRecipe) -> CIImage {
+        let zoom = recipe.cropZoom ?? 1, x = recipe.cropX ?? 0, y = recipe.cropY ?? 0
+        guard zoom > 1.001 || x != 0 || y != 0 else { return recipe.aspect.map { crop(img, aspect: $0) } ?? img }
+        let e = img.extent, s = cropSize(e.size, aspect: recipe.aspect, zoom: zoom)
+        let rect = CGRect(x: e.minX + ((e.width - s.width) * CGFloat(0.5 + x / 2)).rounded(),
+                          y: e.minY + ((e.height - s.height) * CGFloat(0.5 - y / 2)).rounded(), width: s.width, height: s.height)
+        return normalized(img.cropped(to: rect.intersection(e)))
     }
 
     /// Centre crop to width / height = aspect.

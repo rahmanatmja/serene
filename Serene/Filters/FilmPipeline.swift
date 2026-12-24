@@ -218,11 +218,16 @@ enum FilmKernels {
         guard let lib = library else { return nil }
         return try? CIKernel(functionName: "serene_edges", fromMetalLibraryData: lib)
     }()
-    static let bokehMix = load("serene_bokehmix")
-    static let bokeh: CIKernel? = {
+    static let cocAbs = load("serene_cocabs")
+    static let layers = load("serene_layers")
+    static let still = load("serene_still")
+    static let within = warp("serene_within")
+    static let far = warp("serene_far")
+    static let near = warp("serene_near")
+    private static func warp(_ name: String) -> CIKernel? {
         guard let lib = library else { return nil }
-        return try? CIKernel(functionName: "serene_bokeh", fromMetalLibraryData: lib)
-    }()
+        return try? CIKernel(functionName: name, fromMetalLibraryData: lib)
+    }
     static let peaking: CIKernel? = {
         guard let lib = library else { return nil }
         return try? CIKernel(functionName: "serene_peaking", fromMetalLibraryData: lib)

@@ -405,6 +405,16 @@ struct CameraScreen: View {
                     }
                     if camera.doubleExposure { badge(camera.firstExposure == nil ? L("DOUBLE 1/2") : L("DOUBLE 2/2")) }
                     if camera.highRes && camera.captureMode == .photo && !camera.portraitMode { badge("48MP", dim: true) }
+                    if camera.silhouette { badge(L("SILHOUETTE")) }
+                    if camera.panMode {
+                        Button {
+                            UISelectionFeedbackGenerator().selectionChanged()
+                            camera.panLevel = (camera.panLevel + 1) % CameraModel.panShutters.count
+                        } label: {
+                            badge(camera.panTooBright ? L("TOO BRIGHT") : "1/\(Int((1 / CameraModel.panShutters[camera.panLevel]).rounded()))")
+                        }
+                        .buttonStyle(.plain)
+                    }
                     if camera.moonMode {
                         badge(camera.moonFound ? L("MOON READY") : L("AIM AT THE MOON"), dim: !camera.moonFound)
                     }

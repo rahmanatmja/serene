@@ -12,6 +12,7 @@ struct LookIcon: View {
         case "portra_400", "nostalgic_neg": return "camera.fill"
         case "gold_200": return "camera.circle.fill"
         case "classic_chrome", "classic_neg", "acros": return "camera"
+        case "golden_night": return "moon.stars.fill"
         case "velvia": return "photo"
         case "cinestill_800t": return "movieclapper"
         case "eterna": return "video"

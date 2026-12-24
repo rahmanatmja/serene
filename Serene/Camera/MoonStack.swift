@@ -68,7 +68,27 @@ final class MoonStack {
     private var place = CGPoint.zero
     private var clouds: (image: CIImage, x: Double, y: Double)?
 
+    private var spare: (Data, Bool)?
+    private var allowBurnt = false
+
     var count: Int { frames.count }
+
+    /// Everything was burnt out: better one of those than nothing.
+    func useSpareIfNeeded() {
+        guard frames.isEmpty, let s = spare else { return }
+        allowBurnt = true
+        side = 0
+        add(s.0, raw: s.1)
+    }
+
+    /// A big part of the disc sits exactly at the top.
+    private static func burnt(_ l: [Float], _ n: Int, _ c: (Double, Double), _ radius: Double) -> Bool {
+        let r = radius * 0.85
+        var v: [Float] = []
+        for y in 0..<n { for x in 0..<n where hypot(Double(x) - c.0, Double(y) - c.1) < r { v.append(l[y * n + x]) } }
+        guard let top = v.max(), top > 0.55 else { return false }
+        return Double(v.filter { $0 > top * 0.985 }.count) > Double(v.count) * 0.12
+    }
 
     init(portrait: Bool) { self.portrait = portrait }
 
@@ -134,6 +154,11 @@ final class MoonStack {
                            offsetFrom: img, x: ox, y: oy, size: side)
             let lum = Self.luminance(p)
             guard let c = Self.centre(lum, side) else { return false }
+            // Burnt out: nothing to gain from it, unless all are.
+            if Self.burnt(lum, side, c, radius) {
+                if spare == nil { spare = (data, raw) }
+                if !allowBurnt { return false }
+            }
             let n = side * side
             var r = [Float](repeating: 0, count: n), g = r, b = r
             for i in 0..<n { r[i] = p[i * 4]; g[i] = p[i * 4 + 1]; b[i] = p[i * 4 + 2] }
@@ -352,23 +377,28 @@ final class MoonStack {
             sum += tone[i] * disc[i]; area += disc[i]
         }
         let mean = sum / max(area, 1)
-        var out = [Float](repeating: 1, count: n * n * 4), mask = [Float](repeating: 0, count: n * n)
-        let alpha = Self.blur(Self.blur(disc, n, 1.5).map { $0 > 0.7 ? Float(1) : 0 }, n, Float(k) * 0.5)
-        for i in 0..<(n * n) {
-            var v = (tone[i] - mean) * 1.3 + 0.7
-            if v > 0.82 { v = 0.82 + 0.16 * (1 - exp(-(v - 0.82) / 0.16)) }
-            v = min(max(v, 0), 1)
-            // A little of its own colour.
-            let base = max(l[i], 1e-6)
-            for (j, c) in [r[i], g[i], b[i]].enumerated() {
-                out[i * 4 + j] = min(max(v * (1 + 0.25 * (pow(max(c / base, 0), 1 / 2.2) - 1)), 0), 1)
+        // One curve for the moon and its sky: no seam, and the light of a plain photo.
+        let goal: Float = 0.655, slope: Float = 1.25, power = slope * mean / goal
+        var out = [Float](repeating: 1, count: n * n * 4)
+        let half = Double(n) / 2
+        for y in 0..<n {
+            for x in 0..<n {
+                let i = y * n + x
+                var v = tone[i] < mean ? goal * pow(tone[i] / max(mean, 0.01), power) : goal + slope * (tone[i] - mean)
+                if v > 0.76 { v = 0.76 + 0.12 * (1 - exp(-(v - 0.76) / 0.12)) }
+                // Fades before the patch ends.
+                let d = max(abs(Double(x) - half), abs(Double(y) - half)) / half
+                v *= Float(min(max((0.97 - d) / 0.12, 0), 1))
+                // A little of its own colour.
+                let base = max(l[i], 1e-6), tint = 0.25 * disc[i]
+                for (j, c) in [r[i], g[i], b[i]].enumerated() {
+                    out[i * 4 + j] = min(max(v * (1 + tint * (pow(max(c / base, 0), 1 / 2.2) - 1)), 0), 1)
+                }
             }
-            mask[i] = min(max(alpha[i], 0), 1)
         }
         let size = CGSize(width: n, height: n)
         let moon = CIImage(bitmapData: out.withUnsafeBytes { Data($0) }, bytesPerRow: n * 16, size: size, format: .RGBAf,
                            colorSpace: CGColorSpace(name: CGColorSpace.sRGB))
-        let cut = CIImage(bitmapData: mask.withUnsafeBytes { Data($0) }, bytesPerRow: n * 4, size: size, format: .Rf, colorSpace: nil)
 
         // Put it back where it was in the sky.
         let W = whole.extent.width, H = whole.extent.height
@@ -390,15 +420,37 @@ final class MoonStack {
             let q = W / c.image.extent.width
             let t = CGAffineTransform(scaleX: q, y: q)
                 .concatenating(CGAffineTransform(translationX: cx - CGFloat(c.x) * q, y: cy - (c.image.extent.height - CGFloat(c.y)) * q))
-            // The blown-out disc becomes a soft glow around the real one.
-            sky = c.image.clampedToExtent().transformed(by: t).applyingFilter("CIToneCurve", parameters: [
-                "inputPoint0": CIVector(x: 0, y: 0), "inputPoint1": CIVector(x: 0.25, y: 0.2), "inputPoint2": CIVector(x: 0.5, y: 0.35),
-                "inputPoint3": CIVector(x: 0.75, y: 0.43), "inputPoint4": CIVector(x: 1, y: 0.47)])
+            // Only an atmosphere: clearly darker than the moon.
+            let dim = c.image.clampedToExtent().transformed(by: t).applyingFilter("CIToneCurve", parameters: [
+                "inputPoint0": CIVector(x: 0, y: 0), "inputPoint1": CIVector(x: 0.25, y: 0.12), "inputPoint2": CIVector(x: 0.5, y: 0.21),
+                "inputPoint3": CIVector(x: 0.75, y: 0.265), "inputPoint4": CIVector(x: 1, y: 0.29)])
+            // The burnt-out disc of that photo melts into a soft glow.
+            let R = CGFloat(radius)
+            let glow = dim.applyingGaussianBlur(sigma: Double(R) * 0.6)
+            let near = CIFilter.radialGradient()
+            near.center = CGPoint(x: cx, y: cy)
+            near.radius0 = Float(R * 1.5)
+            near.radius1 = Float(R * 2.6)
+            near.color0 = .white
+            near.color1 = .black
+            let melt = CIFilter.blendWithMask()
+            melt.inputImage = glow
+            melt.backgroundImage = dim
+            melt.maskImage = near.outputImage
+            sky = melt.outputImage ?? dim
         } else {
-            let gain = CGFloat(0.6 / white)
-            sky = whole.clampedToExtent().applyingGaussianBlur(sigma: 0.8).applyingFilter("CIColorMatrix", parameters: [
-                "inputRVector": CIVector(x: gain, y: 0, z: 0, w: 0), "inputGVector": CIVector(x: 0, y: gain, z: 0, w: 0),
-                "inputBVector": CIVector(x: 0, y: 0, z: gain, w: 0)])
+            // Same curve as the patch (below its middle tone): out = goal * (tone / mean) ^ power, in linear light.
+            let gain = CGFloat(0.6 / white / pow(max(mean, 0.01), 2.2))
+            let end = CGFloat(pow(goal, 2.2))
+            func scale(_ i: CIImage, _ v: CGFloat) -> CIImage {
+                i.applyingFilter("CIColorMatrix", parameters: ["inputRVector": CIVector(x: v, y: 0, z: 0, w: 0),
+                                                               "inputGVector": CIVector(x: 0, y: v, z: 0, w: 0),
+                                                               "inputBVector": CIVector(x: 0, y: 0, z: v, w: 0)])
+            }
+            let lit = scale(whole.clampedToExtent().applyingGaussianBlur(sigma: 1.2), gain)
+                .applyingFilter("CIColorClamp", parameters: ["inputMinComponents": CIVector(x: 0, y: 0, z: 0, w: 0),
+                                                             "inputMaxComponents": CIVector(x: 1, y: 1, z: 1, w: 1)])
+            sky = scale(lit.applyingFilter("CIGammaAdjust", parameters: ["inputPower": CGFloat(power)]), end)
         }
         // Middle of the disc in the fine grid (from the bottom-left).
         let mx = (CGFloat(best.cx) + 0.5) * CGFloat(k), my = CGFloat(n) - (CGFloat(best.cy) + 0.5) * CGFloat(k)
@@ -406,14 +458,25 @@ final class MoonStack {
             .concatenating(CGAffineTransform(scaleX: 1 / CGFloat(k), y: 1 / CGFloat(k)))
             .concatenating(CGAffineTransform(translationX: cx, y: cy)).concatenating(toView)
         let black = CIImage(color: .black).cropped(to: target)
-        let shape = cut.applyingFilter("CIColorMatrix", parameters: [
-            "inputGVector": CIVector(x: 1, y: 0, z: 0, w: 0), "inputBVector": CIVector(x: 1, y: 0, z: 0, w: 0)])
-            .transformed(by: back).composited(over: black)
-        let blend = CIFilter.blendWithMask()
-        blend.inputImage = moon.transformed(by: back).composited(over: black)
-        blend.backgroundImage = sky.transformed(by: toView).cropped(to: target)
-        blend.maskImage = shape
-        return blend.outputImage?.cropped(to: target)
+        // The brighter of the two at every point: nothing is cut out, so there is no edge to see.
+        // Without clouds the single photo only counts away from the moon.
+        var under = sky.transformed(by: toView).cropped(to: target)
+        if clouds == nil {
+            let hole = CIFilter.radialGradient()
+            hole.center = CGPoint(x: (cx - view.minX) * scale, y: (cy - view.minY) * scale)
+            let patch = CGFloat(side) / 2
+            hole.radius0 = Float(min(CGFloat(radius) * 1.45, patch * 0.72) * scale)
+            hole.radius1 = Float(min(CGFloat(radius) * 1.7, patch * 0.85) * scale)
+            hole.color0 = .black
+            hole.color1 = .white
+            let keep = CIFilter.blendWithMask()
+            keep.inputImage = under
+            keep.backgroundImage = black
+            keep.maskImage = hole.outputImage
+            under = keep.outputImage?.cropped(to: target) ?? under
+        }
+        return moon.transformed(by: back).composited(over: black)
+            .applyingFilter("CILightenBlendMode", parameters: [kCIInputBackgroundImageKey: under]).cropped(to: target)
     }
 
     private static func inside(_ a: [Float], _ m: [Float], _ n: Int, _ sigma: Float) -> [Float] {
@@ -465,7 +528,7 @@ final class MoonCapture: NSObject, AVCapturePhotoCaptureDelegate {
         guard !ended else { return }
         ended = true
         allTaken()
-        work.async { self.done(self.stack, self.info) }
+        work.async { self.stack.useSpareIfNeeded(); self.done(self.stack, self.info) }
     }
 
     func photoOutput(_ output: AVCapturePhotoOutput, didFinishProcessingPhoto photo: AVCapturePhoto, error: Error?) {
