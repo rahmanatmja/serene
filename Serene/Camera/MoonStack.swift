@@ -504,7 +504,8 @@ final class MoonStack {
         // One very fine, very dark grain over everything: keeps the black from breaking into steps when a story
         // compresses or someone brightens it.
         guard let noise = CIFilter.randomGenerator().outputImage else { return done }
-        let v = CIVector(x: 0.0008, y: 0, z: 0, w: 0)
+        // From the alpha channel: the colours of this filter come divided by it.
+        let v = CIVector(x: 0, y: 0, z: 0, w: 0.0008)
         let grain = noise.applyingFilter("CIColorMatrix", parameters: [
             "inputRVector": v, "inputGVector": v, "inputBVector": v, "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 0),
             "inputBiasVector": CIVector(x: 0.0006, y: 0.0006, z: 0.0006, w: 1)]).cropped(to: target)

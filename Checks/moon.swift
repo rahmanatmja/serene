@@ -81,12 +81,13 @@ func check(_ name: String, R: Double, zoom: Double, clouds: Bool) {
         print(name, "sky by distance", ring.keys.sorted().map { i in
             let a = ring[i]!; return "\(Double(i) / 5):\((a.reduce(0, +) / Double(a.count) * 10).rounded() / 10)±\(((a.max()! - a.min()!) * 5).rounded() / 10)" }.joined(separator: " "))
         print(name, "sky", low, "to", high, "biggest step", step, "colour", colour)
-        if colour > 1.5 || low < 0.8 || low > 12 { print(name, "SKY FAILED"); bad = true }
+        let uneven = ring.values.map { $0.max()! - $0.min()! }.max() ?? 0
+        if colour > 1 || low < 0.8 || low > 7 || (street == 0 && uneven > 1.5) { print(name, "SKY FAILED"); bad = true }
     }
     let took = Date().timeIntervalSince(t1)
     print(name, "frames", s.count, "size", w, h, "match", (c * 1000).rounded() / 1000, "mean", (a / n * 100).rounded() / 100,
           "reading \(t1.timeIntervalSince(t0)) s, stacking \(took) s")
-    if !(c > 0.85) || took > 15 || s.count != 12 { print(name, "FAILED"); bad = true }
+    if !(c > 0.97) || took > 15 || s.count != 12 { print(name, "FAILED"); bad = true }
 }
 street = 0; grainy = 0.012
 check("plain", R: 46, zoom: 5, clouds: false)
