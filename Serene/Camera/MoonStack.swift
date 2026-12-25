@@ -351,6 +351,10 @@ final class MoonStack {
             used += 1
         }
         guard used > 0 else { return nil }
+        // The glow of the sky itself (street light, lens) goes from the patch and from the photo around it alike,
+        // so both stand on the same black: otherwise the patch shows as a box as soon as someone brightens it.
+        let dark = clouds == nil ? skyLevel(whole) : [0, 0, 0]
+        for i in 0..<(n * n) { r[i] -= dark[0] * used; g[i] -= dark[1] * used; b[i] -= dark[2] * used }
         var l = [Float](repeating: 0, count: n * n)
         for i in 0..<(n * n) {
             r[i] = max(r[i] / used, 0); g[i] = max(g[i] / used, 0); b[i] = max(b[i] / used, 0)
@@ -381,14 +385,17 @@ final class MoonStack {
         let goal: Float = 0.655, slope: Float = 1.25, power = slope * mean / goal
         var out = [Float](repeating: 1, count: n * n * 4)
         let half = Double(n) / 2
+        // A round fade, always outside the disc.
+        let from = min(max(0.72, Double(grid) * 1.15 / half), 0.94)
         for y in 0..<n {
             for x in 0..<n {
                 let i = y * n + x
                 var v = tone[i] < mean ? goal * pow(tone[i] / max(mean, 0.01), power) : goal + slope * (tone[i] - mean)
                 if v > 0.76 { v = 0.76 + 0.12 * (1 - exp(-(v - 0.76) / 0.12)) }
                 // Fades before the patch ends.
-                let d = max(abs(Double(x) - half), abs(Double(y) - half)) / half
-                v *= Float(min(max((0.97 - d) / 0.12, 0), 1))
+                let d = hypot(Double(x) - half, Double(y) - half) / half
+                let f = min(max((0.99 - d) / (0.99 - from), 0), 1)
+                v *= Float(f * f * (3 - 2 * f))
                 // A little of its own colour.
                 let base = max(l[i], 1e-6), tint = 0.25 * disc[i]
                 for (j, c) in [r[i], g[i], b[i]].enumerated() {
@@ -447,7 +454,24 @@ final class MoonStack {
                                                                "inputGVector": CIVector(x: 0, y: v, z: 0, w: 0),
                                                                "inputBVector": CIVector(x: 0, y: 0, z: v, w: 0)])
             }
-            let lit = scale(whole.clampedToExtent().applyingGaussianBlur(sigma: 1.2), gain)
+            // Without the glow; close to the moon also without its colour, like the patch.
+            let clean = whole.clampedToExtent().applyingGaussianBlur(sigma: 1.2).applyingFilter("CIColorMatrix", parameters: [
+                "inputBiasVector": CIVector(x: -CGFloat(dark[0]), y: -CGFloat(dark[1]), z: -CGFloat(dark[2]), w: 0)])
+                .applyingFilter("CIColorClamp", parameters: ["inputMinComponents": CIVector(x: 0, y: 0, z: 0, w: 0),
+                                                             "inputMaxComponents": CIVector(x: 1, y: 1, z: 1, w: 1)])
+            let mix = CIVector(x: 0.25, y: 0.5, z: 0.25, w: 0)
+            let grey = clean.applyingFilter("CIColorMatrix", parameters: ["inputRVector": mix, "inputGVector": mix, "inputBVector": mix])
+            let ring = CIFilter.radialGradient()
+            ring.center = CGPoint(x: cx, y: cy)
+            ring.radius0 = Float(radius * 2.2)
+            ring.radius1 = Float(radius * 4.5)
+            ring.color0 = .white
+            ring.color1 = .black
+            let calm = CIFilter.blendWithMask()
+            calm.inputImage = grey
+            calm.backgroundImage = clean
+            calm.maskImage = ring.outputImage
+            let lit = scale(calm.outputImage ?? clean, gain)
                 .applyingFilter("CIColorClamp", parameters: ["inputMinComponents": CIVector(x: 0, y: 0, z: 0, w: 0),
                                                              "inputMaxComponents": CIVector(x: 1, y: 1, z: 1, w: 1)])
             sky = scale(lit.applyingFilter("CIGammaAdjust", parameters: ["inputPower": CGFloat(power)]), end)
@@ -475,8 +499,45 @@ final class MoonStack {
             keep.maskImage = hole.outputImage
             under = keep.outputImage?.cropped(to: target) ?? under
         }
-        return moon.transformed(by: back).composited(over: black)
+        let done = moon.transformed(by: back).composited(over: black)
             .applyingFilter("CILightenBlendMode", parameters: [kCIInputBackgroundImageKey: under]).cropped(to: target)
+        // One very fine, very dark grain over everything: keeps the black from breaking into steps when a story
+        // compresses or someone brightens it.
+        guard let noise = CIFilter.randomGenerator().outputImage else { return done }
+        let v = CIVector(x: 0.0008, y: 0, z: 0, w: 0)
+        let grain = noise.applyingFilter("CIColorMatrix", parameters: [
+            "inputRVector": v, "inputGVector": v, "inputBVector": v, "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 0),
+            "inputBiasVector": CIVector(x: 0.0006, y: 0.0006, z: 0.0006, w: 1)]).cropped(to: target)
+        return grain.applyingFilter("CILinearDodgeBlendMode", parameters: [kCIInputBackgroundImageKey: done]).cropped(to: target)
+    }
+
+    /// Level of the empty sky per colour (linear), with its noise on top.
+    private func skyLevel(_ img: CIImage) -> [Float] {
+        let W = Int(img.extent.width), H = Int(img.extent.height), n = 48
+        guard W > n * 4, H > n * 4 else { return [0, 0, 0] }
+        let soft = img.clampedToExtent().applyingGaussianBlur(sigma: 1.2).cropped(to: img.extent)
+        var spots: [(level: [Float], noise: Float)] = []
+        for gy in 0..<6 {
+            for gx in 0..<6 {
+                let x = (W - n) * gx / 5, y = (H - n) * gy / 5
+                guard hypot(Double(x + n / 2) - place.x, Double(y + n / 2) - place.y) > radius * 2 + Double(n) else { continue }
+                let p = pixels(soft, x: x, y: y, w: n, h: n)
+                var level = [Float](repeating: 0, count: 3), noise: Float = 0
+                for c in 0..<3 {
+                    var sum: Float = 0, square: Float = 0
+                    for i in 0..<(n * n) { let v = p[i * 4 + c]; sum += v; square += v * v }
+                    let m = sum / Float(n * n)
+                    level[c] = m
+                    noise = max(noise, max(square / Float(n * n) - m * m, 0).squareRoot())
+                }
+                spots.append((level, noise))
+            }
+        }
+        guard !spots.isEmpty else { return [0, 0, 0] }
+        // The usual sky: roofs and lamps are the exceptions.
+        spots.sort { $0.level[1] < $1.level[1] }
+        let s = spots[spots.count / 2]
+        return s.level.map { max($0 + 2.5 * s.noise, 0) }
     }
 
     private static func inside(_ a: [Float], _ m: [Float], _ n: Int, _ sigma: Float) -> [Float] {

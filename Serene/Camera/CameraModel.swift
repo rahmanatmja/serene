@@ -112,7 +112,7 @@ final class CameraModel: NSObject, ObservableObject {
     @Published private(set) var permission: AVAuthorizationStatus = .notDetermined
     @Published var toast: String?
     @Published private(set) var captureMode: CaptureMode = .photo
-    @Published private(set) var isRecording = false
+    @Published private(set) var isRecording = false { didSet { UIApplication.shared.isIdleTimerDisabled = isRecording } }
     @Published private(set) var recordingSeconds = 0
     @Published private(set) var proRAWSupported = false
     @Published private(set) var flashSupported = false
@@ -642,11 +642,15 @@ final class CameraModel: NSObject, ObservableObject {
     private var wantsRecording = false
     private var recorder: FilmRecorder?
     private var recordFrame = 0
+    private var recordFPS = 30
     private var recordStart = CMTime.zero
     private var recordEnd: CMTime?
     private var recordLookID: String?
     /// Sound waits here until the (delayed) stabilised picture catches up.
     private var pendingAudio: [CMSampleBuffer] = []
+    private var dropped = 0
+    private var dropReason = ""
+    private let meter = AudioMeter.shared
     private let videoContext = CIContext(options: [.cacheIntermediates: false])
     private var recordTimer: Timer?
 
@@ -665,6 +669,15 @@ final class CameraModel: NSObject, ObservableObject {
     private var _frozen: CIImage?
     private var _recording = false
     private var _dualQueued = 0
+    private var _filming = false        // until the last delayed picture is in the file
+    private var _hot = false
+
+    /// The viewfinder draws every n-th picture: the film comes first, and a hot phone needs a rest.
+    var previewStep: Int {
+        lock.lock(); defer { lock.unlock() }
+        let busy = _filming && (video4K || (videoFPS > 30 && !cinematic))
+        return (busy ? 2 : 1) * (_hot ? 2 : 1)
+    }
     private var _fNumber = (UserDefaults.standard.object(forKey: "aperture") as? Double) ?? 2.8
     private var _depth: CIImage?
     private var _depthFocus: Float = 0
@@ -764,6 +777,7 @@ final class CameraModel: NSObject, ObservableObject {
     // MARK: Lifecycle
     func start() {
         startMotion()
+        watchSystem()
         LocationTagger.shared.start()
         if !observingLibrary {
             observingLibrary = true
@@ -788,6 +802,9 @@ final class CameraModel: NSObject, ObservableObject {
     }
 
     func stop() {
+        // Time to finish a clip while the app goes to the background.
+        let task = UIApplication.shared.beginBackgroundTask()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 6) { UIApplication.shared.endBackgroundTask(task) }
         if isRecording { stopRecording() }
         retakeDual()
         stopBurst()
@@ -796,7 +813,7 @@ final class CameraModel: NSObject, ObservableObject {
         cancelCountdown()
         sessionQueue.async {
             _ = self.pendingPhotos.wait(timeout: .now() + 3)
-            self.videoQueue.sync { self.finishRecording() }
+            self.drainRecording()
             if self.session.isRunning { self.session.stopRunning() }
             self.dual?.stop()
         }
@@ -830,7 +847,7 @@ final class CameraModel: NSObject, ObservableObject {
         videoOutput.setSampleBufferDelegate(self, queue: videoQueue)
         if session.canAddOutput(videoOutput) { session.addOutput(videoOutput) }
         recordOutput.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA]
-        recordOutput.alwaysDiscardsLateVideoFrames = true
+        recordOutput.alwaysDiscardsLateVideoFrames = false      // recording: rather a little later than not at all
         recordOutput.setSampleBufferDelegate(self, queue: videoQueue)
         depthOutput.isFilteringEnabled = true
         depthOutput.alwaysDiscardsLateDepthData = true
@@ -944,6 +961,8 @@ final class CameraModel: NSObject, ObservableObject {
     }
 
     /// 1x, and 3x where the tele camera supports it too.
+    private var lidarFailed = false
+
     private func depthStops(cinematic: Bool) -> [Stop] {
         func device(_ t: AVCaptureDevice.DeviceType) -> AVCaptureDevice? {
             cinematic && !(t == .builtInDualCamera && !Self.nativeTeleCinematic) ? Self.cinematicDevice(position, t) : AVCaptureDevice.default(t, for: .video, position: position)
@@ -955,7 +974,10 @@ final class CameraModel: NSObject, ObservableObject {
                 : [Stop(mult: 1, device: d, factor: 1)]
         }
         var out: [Stop] = []
-        if let d = device(.builtInDualWideCamera) {
+        // LiDAR measures distances itself (up to about 5 m, also in the dark); two lenses only estimate them.
+        if !cinematic, !lidarFailed, let d = device(.builtInLiDARDepthCamera) {
+            out.append(Stop(mult: 1, device: d, factor: 1))
+        } else if let d = device(.builtInDualWideCamera) {
             out.append(Stop(mult: 1, device: d, factor: d.virtualDeviceSwitchOverVideoZoomFactors.first.map { CGFloat(truncating: $0) } ?? 2))
         }
         if !(cinematic && out.isEmpty), let d = device(.builtInDualCamera), let f = d.virtualDeviceSwitchOverVideoZoomFactors.first.map({ CGFloat(truncating: $0) }) {
@@ -1978,6 +2000,31 @@ final class CameraModel: NSObject, ObservableObject {
         }
     }
 
+    /// Which microphone films use.
+    @Published var mic = MicRoute.saved {
+        didSet {
+            guard mic != oldValue else { return }
+            MicRoute.saved = mic
+            sessionQueue.async {
+                if self.dualOn {
+                    guard self.captureMode == .video, !self.wantsRecordingSnapshot() else { return }
+                    self.dual?.setAudio(false); self.dual?.setAudio(true)
+                    return
+                }
+                guard self.captureMode == .video, let a = self.audioInput, !self.wantsRecordingSnapshot() else { return }
+                self.session.beginConfiguration()
+                self.session.removeInput(a)
+                self.audioInput = nil
+                _ = MicRoute.apply(to: self.session, problem: { m in DispatchQueue.main.async { self.toast = m } })
+                if let m = AVCaptureDevice.default(for: .audio), let i = try? AVCaptureDeviceInput(device: m), self.session.canAddInput(i) {
+                    self.session.addInput(i)
+                    self.audioInput = i
+                }
+                self.session.commitConfiguration()
+            }
+        }
+    }
+
     private func reapplyVideoConfig() {
         sessionQueue.async {
             if self.captureMode == .video && !self.wantsRecordingSnapshot() { self.switchMode(.video, keepZoom: true) }
@@ -1993,13 +2040,13 @@ final class CameraModel: NSObject, ObservableObject {
     private func applyCaptureMode(_ mode: CaptureMode) {
         guard configured, !dualOn else { return }
         _ = pendingPhotos.wait(timeout: .now() + 3)
-        videoQueue.sync { self.finishRecording() }
+        drainRecording()
         session.beginConfiguration()
         if mode == .video {
             // The format is chosen below; no preset in between.
             if session.canSetSessionPreset(.inputPriority) { session.sessionPreset = .inputPriority }
             if audioInput == nil, AVCaptureDevice.authorizationStatus(for: .audio) == .authorized,
-               let mic = AVCaptureDevice.default(for: .audio),
+               let mic = AVCaptureDevice.default(for: .audio), MicRoute.apply(to: session, problem: { m in DispatchQueue.main.async { self.toast = m } }),
                let input = try? AVCaptureDeviceInput(device: mic), session.canAddInput(input) {
                 session.addInput(input)
                 audioInput = input
@@ -2017,6 +2064,7 @@ final class CameraModel: NSObject, ObservableObject {
             if session.outputs.contains(recordOutput) { session.removeOutput(recordOutput) }
             if let a = audioInput { session.removeInput(a); audioInput = nil }
             if session.outputs.contains(audioOutput) { session.removeOutput(audioOutput) }
+            meter.reset()
             if session.canSetSessionPreset(.photo) { session.sessionPreset = .photo }
         }
         session.commitConfiguration()
@@ -2223,7 +2271,13 @@ final class CameraModel: NSObject, ObservableObject {
         guard captureMode == .video, !isRecording, configured else { return }
         isRecording = true
         recordingSeconds = 0
-        lock.lock(); _recording = true; _dualQueued = 0; lock.unlock()
+        let fps = dualLive || rig == .cinematic ? 30 : cinematic ? 24 : videoFPS
+        guard Storage.free > 300_000_000 else {
+            isRecording = false
+            toast = L("Storage is full, nothing can be recorded")
+            return
+        }
+        lock.lock(); _recording = true; _filming = true; _dualQueued = 0; lock.unlock()
         startAutoZoom()
         if clipSeconds > 0 {
             let work = DispatchWorkItem { [weak self] in
@@ -2239,7 +2293,15 @@ final class CameraModel: NSObject, ObservableObject {
         let angle = unmirror ? outputAngle() : captureAngle
         let now = captureTime(), lookID = look.id
         recordTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
-            self?.recordingSeconds += 1
+            guard let self else { return }
+            self.recordingSeconds += 1
+            if self.recordingSeconds % 5 == 0 {
+                self.updateMinutesLeft()
+                if Storage.free < 200_000_000 {
+                    self.stopRecording()
+                    self.toast = L("Storage full: the recording was saved up to here")
+                }
+            }
         }
         videoQueue.async {
             self.finishRecording()      // a previous clip still waiting for its last frames
@@ -2247,10 +2309,74 @@ final class CameraModel: NSObject, ObservableObject {
             self.recordEnd = nil
             self.recordLookID = lookID
             self.recordFrame = 0
+            self.recordFPS = fps
+            self.dropped = 0
+            self.dropReason = ""
             self.recordAngle = angle
             self.recordUnmirror = unmirror
             self.wantsRecording = true
+            self.lock.lock(); self._filming = true; self.lock.unlock()
         }
+    }
+
+    /// Lets a clip that was just stopped get its last (delayed) pictures before the camera changes. sessionQueue.
+    private func drainRecording() {
+        var tries = 0
+        while wantsRecordingSnapshot() && tries < 40 { usleep(50_000); tries += 1 }
+        videoQueue.sync { self.finishRecording() }
+    }
+
+    /// The camera was taken away (a call, another app): save what there is, at once.
+    private func saveInterrupted(_ message: String) {
+        guard isRecording else { return }
+        let task = UIApplication.shared.beginBackgroundTask()
+        stopRecording()
+        videoQueue.async { self.finishRecording() }
+        toast = message
+        DispatchQueue.main.asyncAfter(deadline: .now() + 6) { UIApplication.shared.endBackgroundTask(task) }
+    }
+
+    private var watching = false
+
+    /// Calls, other apps, heat.
+    private func watchSystem() {
+        guard !watching else { return }
+        watching = true
+        let center = NotificationCenter.default
+        center.addObserver(forName: .AVCaptureSessionWasInterrupted, object: nil, queue: .main) { [weak self] _ in
+            self?.saveInterrupted(L("Interrupted: the recording was saved up to here"))
+        }
+        center.addObserver(forName: .AVCaptureSessionInterruptionEnded, object: session, queue: .main) { [weak self] _ in
+            guard let self, UIApplication.shared.applicationState == .active else { return }
+            self.configureAndRun()
+        }
+        center.addObserver(forName: .AVCaptureSessionRuntimeError, object: session, queue: .main) { [weak self] note in
+            guard let self else { return }
+            self.saveInterrupted(L("Interrupted: the recording was saved up to here"))
+            if (note.userInfo?[AVCaptureSessionErrorKey] as? AVError)?.code == .mediaServicesWereReset { self.configureAndRun() }
+        }
+        let heat: () -> Void = { [weak self] in
+            guard let self else { return }
+            let s = ProcessInfo.processInfo.thermalState, hot = s == .serious || s == .critical
+            self.lock.lock(); self._hot = hot; self.lock.unlock()
+            if self.tooHot != hot { self.tooHot = hot }
+            if s == .critical && self.isRecording { self.toast = L("The iPhone is very hot, recording may stop") }
+        }
+        center.addObserver(forName: ProcessInfo.thermalStateDidChangeNotification, object: nil, queue: .main) { _ in heat() }
+        heat()
+    }
+
+    @Published private(set) var tooHot = false
+    /// Recording time that still fits, only when it gets short.
+    @Published private(set) var minutesLeft: Int?
+
+    func updateMinutesLeft() {
+        guard captureMode == .video else { if minutesLeft != nil { minutesLeft = nil }; return }
+        let size = video4K && !dualLive ? (3840, 2160) : (1920, 1080)
+        let rate = Double(FilmRecorder.bitRate(width: size.0, height: size.1, fps: cinematic ? 24 : videoFPS)) / 8
+        let m = Int(Double(max(Storage.free - 300_000_000, 0)) / rate / 60)
+        let next = m < 20 ? m : nil
+        if minutesLeft != next { minutesLeft = next }
     }
 
     func stopRecording() {
@@ -2329,6 +2455,8 @@ final class CameraModel: NSObject, ObservableObject {
     private func finishRecording() {
         guard wantsRecording else { return }
         wantsRecording = false
+        lock.lock(); _filming = false; lock.unlock()
+        let lost = dropped, why = dropReason
         pendingAudio.removeAll()
         let lookID = recordLookID
         guard let rec = recorder else { return }
@@ -2342,7 +2470,8 @@ final class CameraModel: NSObject, ObservableObject {
                 DispatchQueue.main.async {
                     switch result {
                     case .success:
-                        self.toast = L("Video saved to the Serene album")
+                        // More than a few lost pictures: say it, with the reason iOS gives.
+                        self.toast = lost > 5 ? LF("Video saved, %d frames were lost (%@)", lost, why) : L("Video saved to the Serene album")
                         self.refreshThumbnail()
                     case .failure(let e):
                         self.toast = e.localizedDescription
@@ -2522,6 +2651,16 @@ final class CameraModel: NSObject, ObservableObject {
             }
         } else {
             removeDepthOutput()
+        }
+        // No distances from LiDAR in this configuration: back to the two lenses.
+        if !supported, portraitMode, captureMode == .photo, session.isRunning, device?.deviceType == .builtInLiDARDepthCamera, !lidarFailed {
+            sessionQueue.async {
+                // Only when it stays that way once the change of camera is through.
+                guard !self.lidarFailed, self.portraitMode, self.device?.deviceType == .builtInLiDARDepthCamera,
+                      !self.photoOutput.isDepthDataDeliverySupported else { return }
+                self.lidarFailed = true
+                self.switchMode(.photo, keepZoom: true)
+            }
         }
         DispatchQueue.main.async { self.depthSupported = supported }
     }
@@ -2974,7 +3113,15 @@ extension CameraModel: AVCaptureVideoDataOutputSampleBufferDelegate, AVCaptureAu
         film(picture, at: CMSampleBufferGetPresentationTimeStamp(sampleBuffer), audio: audio)
     }
 
+    func captureOutput(_ output: AVCaptureOutput, didDrop sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
+        lock.lock(); let separate = _recordOutputOn; lock.unlock()
+        guard wantsRecording, output !== audioOutput, separate == (output === recordOutput), recorder?.started == true else { return }
+        dropped += 1
+        if let r = CMGetAttachment(sampleBuffer, key: kCMSampleBufferAttachmentKey_DroppedFrameReason, attachmentModeOut: nil) as? String { dropReason = r }
+    }
+
     private func collectAudio(_ sample: CMSampleBuffer) {
+        meter.feed(sample)
         guard wantsRecording else { return }
         let t = CMSampleBufferGetPresentationTimeStamp(sample)
         if t >= recordStart && (recordEnd.map { t < $0 } ?? true) { pendingAudio.append(sample) }
@@ -2982,7 +3129,7 @@ extension CameraModel: AVCaptureVideoDataOutputSampleBufferDelegate, AVCaptureAu
 
     /// Dual video: both pictures put together like in the viewfinder, then filmed as one. videoQueue.
     private func recordDual(main: CIImage, small: CIImage?, mainIsFront: Bool, time: CMTime) {
-        guard wantsRecording, time >= recordStart else { return }
+        guard wantsRecording, time >= recordStart || recorder == nil else { return }
         var big = RecipeRenderer.normalized(main), inset = small.map(RecipeRenderer.normalized)
         if !mirrorFront {
             // Un-mirror the front picture; held sideways that is the other axis.
@@ -2998,7 +3145,9 @@ extension CameraModel: AVCaptureVideoDataOutputSampleBufferDelegate, AVCaptureAu
 
     /// One upright portrait picture → filtered → file. videoQueue.
     private func film(_ image: CIImage, at time: CMTime, audio: [String: Any]?) {
-        guard wantsRecording, time >= recordStart else { return }
+        // Stabilised pictures from just before the button arrive first: the time to get the file ready.
+        guard wantsRecording, time >= recordStart || recorder == nil else { return }
+        let fresh = recorder == nil
         if let end = recordEnd, time >= end { finishRecording(); return }
 
         // Frames arrive portrait (90°). Rotate to how the phone was held when recording started.
@@ -3022,7 +3171,7 @@ extension CameraModel: AVCaptureVideoDataOutputSampleBufferDelegate, AVCaptureAu
         if recorder == nil {
             let w = Int(frame.extent.width) & ~1
             let h = Int(frame.extent.height) & ~1
-            recorder = FilmRecorder(width: w, height: h, audioSettings: audio, context: videoContext)
+            recorder = FilmRecorder(width: w, height: h, fps: recordFPS, audioSettings: audio, context: videoContext)
             if recorder == nil {
                 wantsRecording = false
                 DispatchQueue.main.async {
@@ -3036,6 +3185,12 @@ extension CameraModel: AVCaptureVideoDataOutputSampleBufferDelegate, AVCaptureAu
         let (look, settings) = renderState
         let filtered = FilmPipeline.apply(frame, look: look, settings: settings,
                                           grainSeed: CGFloat(recordFrame % 211) * 37, effectSeed: effectSeed)
+        if fresh {
+            // This picture only warms everything up; the film starts with the next one that comes without a break.
+            recorder?.prepare(with: filtered)
+            return
+        }
+        guard time >= recordStart else { return }
         recorder?.appendVideo(filtered, at: time)
         // Sound up to this picture.
         while let a = pendingAudio.first, CMSampleBufferGetPresentationTimeStamp(a) <= time,
@@ -3088,7 +3243,10 @@ extension CameraModel: AVCaptureDepthDataOutputDelegate {
                          timestamp: CMTime, connection: AVCaptureConnection) {
         guard var map = Portrait.liveMap(depthData, front: position == .front) else { return }
         findSubject()
-        map.settle(with: lastMap)
+        // Front (Face ID) and LiDAR measure; the pair of lenses estimates and needs a steadier hand.
+        let guessed = device?.deviceType == .builtInDualCamera || device?.deviceType == .builtInDualWideCamera
+        if guessed { map.median() }
+        map.settle(with: lastMap, slow: guessed)
         lastMap = map
         lock.lock()
         let tapped = _focusAt, before = _depthFocus, scaleBefore = _depthScale

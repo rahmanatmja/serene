@@ -106,6 +106,7 @@ final class DualCamera: NSObject {
             return
         }
         guard audioInput == nil, AVCaptureDevice.authorizationStatus(for: .audio) == .authorized,
+              MicRoute.apply(to: session, problem: { _ in }),
               let mic = AVCaptureDevice.default(for: .audio), let i = try? AVCaptureDeviceInput(device: mic) else { return }
         session.beginConfiguration()
         defer { session.commitConfiguration() }

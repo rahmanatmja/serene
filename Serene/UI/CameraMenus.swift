@@ -313,6 +313,20 @@ struct ModeSheet: View {
 
     @ViewBuilder
     private var videoModes: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text(L("Microphone")).font(.system(size: 16, weight: .semibold))
+                Spacer()
+                Picker(L("Microphone"), selection: $camera.mic) {
+                    ForEach(MicRoute.allCases) { Text($0.label).tag($0) }
+                }
+                .tint(.white)
+            }
+            Text(L("Bluetooth sounds like a phone call. A plugged-in microphone is clearer."))
+                .font(.system(size: 12)).foregroundStyle(.white.opacity(0.6))
+        }
+        .padding(14)
+        .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(Color.white.opacity(0.06)))
         if !camera.dualMode {
             row("lightbulb.led", L("Anti-flicker"), L("No bands or flicker under cafe LED lamps (50 Hz)."),
                 on: camera.antiFlicker) { camera.antiFlicker.toggle() }

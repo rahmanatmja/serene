@@ -98,14 +98,33 @@ enum Portrait {
         func scale(focus: Float) -> Float { max(focus - far, abs(focus) * 0.3, 0.12) }
 
         /// Live maps flicker: calm areas are averaged over time, anything that moves follows at once.
-        mutating func settle(with old: Map?) {
+        mutating func settle(with old: Map?, slow: Bool = false) {
             guard let old, old.w == w, old.h == h else { return }
-            let limit = max(abs(far) * 0.1, 0.08)
+            let limit = max(abs(far) * 0.1, 0.08) * (slow ? 2 : 1), fast: Float = slow ? 0.5 : 0.75, calm: Float = slow ? 0.12 : 0.3
             for i in 0..<v.count {
                 let d = v[i] - old.v[i]
-                v[i] = old.v[i] + d * (abs(d) > limit ? 0.75 : 0.3)
+                v[i] = old.v[i] + d * (abs(d) > limit ? fast : calm)
             }
             far = old.far + (far - old.far) * 0.2
+        }
+
+        /// Takes out single wrong values.
+        mutating func median() {
+            let old = v
+            old.withUnsafeBufferPointer { o in
+                v.withUnsafeMutableBufferPointer { out in
+                    for y in 1..<(h - 1) {
+                        for x in 1..<(w - 1) {
+                            let i = y * w + x
+                            // Middle of five (cross): cheap and keeps corners.
+                            let a = min(o[i - 1], o[i + 1]), b = max(o[i - 1], o[i + 1])
+                            let c = min(o[i - w], o[i + w]), d = max(o[i - w], o[i + w])
+                            let lo = max(a, c), hi = min(b, d)
+                            out[i] = max(min(lo, hi), min(o[i], max(lo, hi)))
+                        }
+                    }
+                }
+            }
         }
 
         var image: CIImage {

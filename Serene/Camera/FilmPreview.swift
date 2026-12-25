@@ -45,8 +45,8 @@ struct FilmPreview: UIViewRepresentable {
             let serial = camera.frameSerial
             let changingLens = camera.lens.isActive && !camera.dualLive
             guard serial != lastSerial || changingLens else { return }
-            // 4K recording needs the graphics chip more: the viewfinder takes every other frame.
-            if camera.isRecording && camera.video4K && serial > lastSerial && serial - lastSerial < 2 { return }
+            // 4K and 60 fps recording need the graphics chip more: the viewfinder takes every other frame.
+            if serial > lastSerial && serial - lastSerial < camera.previewStep { return }
             guard let ciContext, let queue,
                   let latest = camera.latestFrame,
                   let drawable = view.currentDrawable,

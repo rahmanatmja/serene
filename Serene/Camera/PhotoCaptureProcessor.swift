@@ -208,7 +208,7 @@ final class PhotoCaptureProcessor: NSObject, AVCapturePhotoCaptureDelegate {
         }
 
         if toRoll {
-            guard let heic = context.heifRepresentation(of: final, format: .RGBA8, colorSpace: colorSpace, options: quality),
+            guard let heic = context.heic(final, colorSpace, quality),
                   let progress = RollStore.shared.addShot(heic) else {
                 completion(.failure(CaptureError.renderFailed)); return
             }
@@ -248,7 +248,7 @@ final class PhotoCaptureProcessor: NSObject, AVCapturePhotoCaptureDelegate {
 
         switch doubleFirst != nil || !nightFrames.isEmpty || dualBack != nil ? SaveMode.bake : mode {
         case .bake:
-            guard let heic = context.heifRepresentation(of: final, format: .RGBA8, colorSpace: colorSpace, options: quality) else {
+            guard let heic = context.heic(final, colorSpace, quality) else {
                 completion(.failure(CaptureError.renderFailed)); return
             }
             PhotoLibrary.shared.saveBaked(heic, uti: "public.heic", lookID: self.recipe.lookID, completion: finish)
@@ -332,5 +332,13 @@ enum DualComposer {
         blend.backgroundImage = withRing
         blend.maskImage = mask
         return (blend.outputImage ?? withRing).cropped(to: e)
+    }
+}
+
+extension CIContext {
+    /// 10 bits per colour, so dark skies and sunsets stay smooth; 8 bits only when the phone can't.
+    func heic(_ image: CIImage, _ space: CGColorSpace, _ options: [CIImageRepresentationOption: Any]) -> Data? {
+        (try? heif10Representation(of: image, colorSpace: space, options: options))
+            ?? heifRepresentation(of: image, format: .RGBA8, colorSpace: space, options: options)
     }
 }

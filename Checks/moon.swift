@@ -13,6 +13,8 @@ let spots = (0..<26).map { _ in (rnd() * 1.7 - 0.85, rnd() * 1.7 - 0.85, 0.08 + 
 func surface(_ u: Double, _ v: Double) -> Double {
     spots.reduce(0.62) { $0 * (1 - $1.3 * exp(-((u - $1.0) * (u - $1.0) + (v - $1.1) * (v - $1.1)) / ($1.2 * $1.2))) }
 }
+/// Light spread by the lens around the moon.
+func glow(_ r: Double) -> Double { 0.02 * exp(-max(r - 1, 0) * 1.6) }
 let srgb = CGColorSpace(name: CGColorSpace.sRGB)!
 func frame(_ cx: Double, _ cy: Double, _ R: Double, _ expose: Double = 1) -> Data {
     let w = 900, h = 1200
@@ -20,9 +22,9 @@ func frame(_ cx: Double, _ cy: Double, _ R: Double, _ expose: Double = 1) -> Dat
     for y in 0..<h { for x in 0..<w {
         let u = (Double(x) - cx) / R, v = (Double(y) - cy) / R, r = (u * u + v * v).squareRoot()
         let edge = min(max((1 - r) * R / 1.6 + 0.5, 0), 1)
-        let l = (edge > 0 ? surface(u, v) * edge * expose : 0) + gauss() * 0.012
-        let g = UInt8(pow(min(max(l, 0), 1), 1 / 2.2) * 255)
-        for c in 0..<3 { px[(y * w + x) * 4 + c] = g }
+        let l = (edge > 0 ? surface(u, v) * edge * expose : 0) + gauss() * 0.004 + glow(r)
+        // A reddish sky, like under street lamps.
+        for c in 0..<3 { px[(y * w + x) * 4 + c] = UInt8(pow(min(max(l + [0.010, 0.005, 0.006][c], 0), 1), 1 / 2.2) * 255) }
     } }
     let i = CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: w * 4, space: srgb,
                     bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue), provider: CGDataProvider(data: Data(px) as CFData)!,
@@ -53,6 +55,25 @@ func check(_ name: String, R: Double, zoom: Double, clouds: Bool) {
         n += 1; a += m; b += t; aa += m * m; bb += t * t; ab += m * t
     } }
     let c = (ab / n - a / n * b / n) / ((aa / n - a * a / n / n) * (bb / n - b * b / n / n)).squareRoot()
+    // Nothing but sky away from the moon: brightened nine times, no box, no colour, no steps.
+    if !clouds, R * k < Double(w) * 0.3 {
+        let t = 24
+        func block(_ bx: Int, _ by: Int) -> [Double]? {
+            let u = (Double(bx * t + t / 2) - q) / (R * k), v = (Double(by * t + t / 2) - p) / (R * k)
+            guard u * u + v * v > 1.5 * 1.5 else { return nil }
+            var s = [0.0, 0.0, 0.0]
+            for y in 0..<t { for x in 0..<t { for c in 0..<3 { s[c] += Double(px[((by * t + y) * w + bx * t + x) * 4 + c]) } } }
+            return s.map { $0 / Double(t * t) }
+        }
+        var step = 0.0, colour = 0.0, low = 255.0, high = 0.0
+        for by in 0..<(h / t - 1) { for bx in 0..<(w / t - 1) {
+            guard let a = block(bx, by) else { continue }
+            colour = max(colour, a.max()! - a.min()!); low = min(low, a[1]); high = max(high, a[1])
+            for o in [block(bx + 1, by), block(bx, by + 1)] { if let o { step = max(step, abs(o[1] - a[1])) } }
+        } }
+        print(name, "sky", low, "to", high, "biggest step", step, "colour", colour)
+        if colour > 1.5 || low < 0.8 || low > 12 { print(name, "SKY FAILED"); bad = true }
+    }
     let took = Date().timeIntervalSince(t1)
     print(name, "frames", s.count, "size", w, h, "match", (c * 1000).rounded() / 1000, "mean", (a / n * 100).rounded() / 100,
           "reading \(t1.timeIntervalSince(t0)) s, stacking \(took) s")

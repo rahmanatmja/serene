@@ -159,7 +159,8 @@ struct CameraScreen: View {
             if phase == .active && !showGallery && importing == nil { camera.start() }
             else if phase == .background { camera.stop() }
         }
-        .onChange(of: camera.captureMode) { _, _ in coach.stop() }
+        .onChange(of: camera.captureMode) { _, _ in coach.stop(); camera.updateMinutesLeft() }
+        .onChange(of: camera.isRecording) { _, _ in camera.updateMinutesLeft() }
         .onChange(of: camera.position) { _, _ in coach.stop() }
         .onChange(of: camera.dualLive) { _, _ in coach.stop() }
         .onChange(of: camera.dualSwapped) { _, _ in coach.stop() }
@@ -434,6 +435,7 @@ struct CameraScreen: View {
                     }
                 }
                 Spacer()
+                VStack(spacing: 6) {
                 if camera.isRecording {
                     HStack(spacing: 5) {
                         Circle().fill(Color.red).frame(width: 7, height: 7)
@@ -443,6 +445,12 @@ struct CameraScreen: View {
                     .padding(.horizontal, 9).padding(.vertical, 4)
                     .background(Capsule().fill(.black.opacity(0.45)))
                     .foregroundStyle(.white)
+                }
+                if camera.captureMode == .video {
+                    AudioMeterView()
+                    if let m = camera.minutesLeft { badge(LF("%d MIN LEFT", m)) }
+                }
+                if camera.tooHot { badge(L("HOT")) }
                 }
                 Spacer()
                 HStack(spacing: 0) {
