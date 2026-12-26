@@ -28,7 +28,28 @@ px.withUnsafeMutableBytes {
 let row = (340..<460).map { px[(400 * w + $0) * 4 + 1] }
 let stripes = (300..<600).map { px[(1050 * w + $0) * 4 + 1] }
 print("edge from", row.first!, "to", row.last!, "darkest", row.min()!, "| in focus", stripes.min()!, stripes.max()!, "| seconds", Date().timeIntervalSince(t))
-let ok = row.allSatisfy(\.isFinite) && row.min()! > 0.33 && abs(row.first! - 0.8) < 0.08 && abs(row.last! - 0.4) < 0.08
+let blurred = row.allSatisfy(\.isFinite) && row.min()! > 0.33 && abs(row.first! - 0.8) < 0.08 && abs(row.last! - 0.4) < 0.08
     && stripes.min()! < 0.3 && stripes.max()! > 0.7
+// Focus: noise and short spikes don't move it, a real change does.
+var keeper = Portrait.FocusKeeper(), wander: Float = 0
+for i in 0..<120 { let v = keeper.step(1 + Float((i * 37) % 11 - 5) * 0.01 + (i % 20 < 3 && i > 5 ? 1 : 0), scale: 0.8); wander = max(wander, abs(v - 1)) }
+for _ in 0..<40 { _ = keeper.step(2, scale: 0.8) }
+let keeps = wander < 0.06 && abs(keeper.value! - 2) < 0.1
+print("focus wanders", wander, "then follows to", keeper.value!, keeps ? "" : "FAILED")
+// Follows a tapped thing while everything moves.
+func world(_ dx: Double) -> CIImage {
+    image { x, y in
+        let u = Double(x) + dx, v = Double(y), a = hypot(u - 600, v - 500)
+        if a < 110 { return Float(0.6 + 0.35 * sin(a / 6) * cos(atan2(v - 500, u - 600) * 5)) }
+        return Float(0.35 + 0.12 * sin(u / 41) * cos(v / 57) + 0.08 * sin(u / 13 + v / 17))
+    }
+}
+let follower = Portrait.Follower()
+var at: CGPoint?
+for i in 0..<25 { at = follower.update(world(Double(i) * 12), tap: CGPoint(x: 600.0 / 900, y: 500.0 / 1200), token: 1, face: nil) }
+let wantX = (600.0 - 24 * 12) / 900
+let follows = at.map { abs($0.x - wantX) < 0.06 && abs($0.y - 500.0 / 1200) < 0.05 } ?? false
+print("followed to", at as Any, "wanted", wantX, "lost", follower.tapLost, follows ? "" : "FAILED")
+let ok = blurred && keeps && follows
 print(ok ? "portrait OK" : "portrait FAILED")
 exit(ok ? 0 : 1)

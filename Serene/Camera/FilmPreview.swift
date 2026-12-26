@@ -68,7 +68,8 @@ struct FilmPreview: UIViewRepresentable {
             // Portrait: the background blur you will get.
             if !changingLens, let p = camera.portraitPreview {
                 let depth = Portrait.fit(p.image, to: e).transformed(by: place).cropped(to: CGRect(origin: .zero, size: target))
-                img = Portrait.live(img, depth: depth, cells: Int(CGFloat(p.cells) * target.width / (e.width * s)), focus: p.focus, scale: p.scale, amount: p.amount)
+                img = Portrait.live(img, depth: depth, cells: Int(CGFloat(p.cells) * target.width / (e.width * s)), focus: p.focus, scale: p.scale, amount: p.amount,
+                                    outline: p.outline.map { Portrait.fit($0, to: e).transformed(by: place).cropped(to: CGRect(origin: .zero, size: target)) })
             }
 
             if let inset = camera.dualInset { img = DualComposer.compose(back: img, front: inset) }

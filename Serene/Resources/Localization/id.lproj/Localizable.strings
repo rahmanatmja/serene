@@ -263,7 +263,7 @@
 "Tap to focus, hold to lock, drag up or down for brightness" = "Ketuk untuk fokus, tahan untuk mengunci, geser atas-bawah untuk terang";
 "Got it" = "Oke";
 "Import photo" = "Impor foto";
-"4K applies the look to every frame live, which is heavy: if the video stutters, use 1080p.\n\nStabilisation is at its strongest while recording, so the video can be a little tighter than the viewfinder." = "4K memproses look di setiap frame secara langsung dan cukup berat: kalau videonya patah-patah, pakai 1080p.\n\nStabilisasi rekaman dipasang paling kuat, jadi hasil video bisa sedikit lebih sempit dari preview.";
+"4K applies the look to every frame live, which is heavy: if the video stutters, use 1080p.\n\nStabilisation: Natural keeps the feel of walking and only softens small shakes. Strong is for standing still.\n\nVideo size: Small is about half of High." = "4K menerapkan look ke tiap frame langsung, jadi berat: kalau videonya patah-patah, pakai 1080p.\n\nStabilisasi: Natural tetap terasa jalan dan cuma meredam getaran kecil. Kuat cocok kalau berdiri diam.\n\nUkuran video: Hemat sekitar setengah dari Tinggi.";
 "Back and front camera together. Tap the small picture to swap." = "Kamera belakang dan depan bareng. Ketuk gambar kecil untuk tukar.";
 "Dual stopped: the phone is too busy or too hot" = "Dual berhenti: HP terlalu sibuk atau panas";
 "Follows the ring/silent switch. Some countries don't allow the iPhone's own shutter sound to be turned off." = "Mengikuti tombol senyap iPhone. Di beberapa negara, suara shutter bawaan iPhone nggak bisa dimatikan.";
@@ -380,3 +380,9 @@
 "HOT" = "PANAS";
 "Microphone" = "Mikrofon";
 "Bluetooth sounds like a phone call. A plugged-in microphone is clearer." = "Suara Bluetooth seperti telepon. Mikrofon colokan lebih jernih.";
+"Natural" = "Natural";
+"Strong" = "Kuat";
+"Off" = "Mati";
+"Video size" = "Ukuran video";
+"High" = "Tinggi";
+"Small" = "Hemat";

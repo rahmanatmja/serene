@@ -273,12 +273,16 @@ enum Portrait {
     }
 
     /// Viewfinder and film: same blur, less work. `depth` already covers `img`.
-    static func live(_ img: CIImage, depth: CIImage, cells: Int, focus: Float, scale: Float, amount: Double) -> CIImage {
+    static func live(_ img: CIImage, depth: CIImage, cells: Int, focus: Float, scale: Float, amount: Double,
+                     outline: CIImage? = nil) -> CIImage {
         guard let c = FilmKernels.coc?.apply(extent: depth.extent, arguments: [depth, focus, scale, Float(amount)]) else { return img }
         let e = img.extent
         let k = 512 / max(e.width, e.height)
         let mid = CGRect(x: 0, y: 0, width: (e.width * k).rounded(), height: (e.height * k).rounded())
-        let m = edges(c, guide: fit(scaled(img, k), to: mid), in: mid, cells: cells)
+        var small = fit(c, to: mid)
+        // People keep one steady outline; the distances alone tremble along hair and sleeves.
+        if let outline { small = fix(small, outline: fit(outline, to: mid), amount: Float(amount)) }
+        let m = edges(small, guide: fit(scaled(img, k), to: mid), in: mid, cells: cells)
         return blur(img, coc: fit(m, to: e), work: 640, taps: 40)
     }
 
@@ -331,8 +335,164 @@ enum Portrait {
 
     // MARK: Who the photo is about
     /// People in the viewfinder, also from behind or the side. Keeps the same person as long as they are there.
+    /// Keeps the focus distance calm: tiny changes hardly count, a jump has to last before it is believed.
+    struct FocusKeeper {
+        private(set) var value: Float?
+        private var pending = 0
+
+        mutating func reset() { value = nil; pending = 0 }
+
+        mutating func step(_ raw: Float, scale: Float) -> Float {
+            guard let v = value, raw.isFinite else {
+                if raw.isFinite { value = raw }
+                return value ?? 0
+            }
+            let d = raw - v, r = abs(d) / max(scale, 0.001)
+            var next = v
+            if r < 0.06 { pending = 0; next += d * 0.04 }
+            else if r < 0.35 { pending = 0; next += d * 0.18 }
+            else {
+                pending += 1
+                if pending > 5 { next += d * 0.3 }
+            }
+            value = next
+            return next
+        }
+    }
+
+    /// Stays on one thing: what was tapped, a person, or what was in the middle. It moves with the picture,
+    /// so moving the phone doesn't hand the focus to something else. One queue only.
+    final class Follower {
+        enum Kind { case tap, person, thing }
+        private(set) var kind: Kind?
+        private(set) var box: CGRect?              // 0…1, from the bottom-left
+        private(set) var tapLost = false
+        private var inside = CGPoint(x: 0.5, y: 0.5)
+        private var handler = VNSequenceRequestHandler()
+        private var seen: VNDetectedObjectObservation?
+        private let people = SubjectFinder()
+        private var token = Int.min
+        private var weak = 0, votes = 0
+        private var lastScan = Date.distantPast
+
+        /// The followed point (0…1 from the top-left). A new `token` starts over, at `tap` if there is one.
+        func update(_ frame: CIImage, tap: CGPoint?, token: Int, face: CGPoint?) -> CGPoint? {
+            let e = frame.extent, k = 480 / max(e.width, e.height, 1)
+            let img = RecipeRenderer.normalized(RecipeRenderer.normalized(frame).transformed(by: CGAffineTransform(scaleX: k, y: k)))
+            if token != self.token {
+                self.token = token
+                drop(img)
+                tapLost = false
+                people.reset()
+                lastScan = .distantPast
+                if let tap { start(.tap, around: tap, size: 0.16, aspect: e.width / e.height) }
+            }
+            follow(img)
+            if kind != .tap, Date().timeIntervalSince(lastScan) > 0.4 {
+                lastScan = Date()
+                scan(frame, face: face, img, aspect: e.width / e.height)
+            }
+            if kind == nil { start(.thing, around: CGPoint(x: 0.5, y: 0.5), size: 0.24, aspect: e.width / e.height) }
+            guard let b = box else { return nil }
+            return CGPoint(x: min(max(b.minX + b.width * inside.x, 0.01), 0.99),
+                           y: min(max(1 - (b.minY + b.height * inside.y), 0.01), 0.99))
+        }
+
+        private func follow(_ img: CIImage) {
+            guard let old = seen else { return }
+            let r = VNTrackObjectRequest(detectedObjectObservation: old)
+            r.trackingLevel = .fast
+            try? handler.perform([r], on: img)
+            guard let new = r.results?.first as? VNDetectedObjectObservation, new.confidence > 0.3 else {
+                weak += 1
+                if weak > 8 { lose(img) }
+                return
+            }
+            weak = 0
+            seen = new
+            box = new.boundingBox
+            let c = CGPoint(x: new.boundingBox.midX, y: new.boundingBox.midY)
+            // Out of the picture; something chosen by itself also when it is no longer near the middle.
+            let edge: CGFloat = kind == .thing ? 0.14 : 0.01
+            if c.x < edge || c.x > 1 - edge || c.y < edge || c.y > 1 - edge { lose(img) }
+        }
+
+        private func scan(_ frame: CIImage, face: CGPoint?, _ img: CIImage, aspect: CGFloat) {
+            if kind == .person, let box { people.last = box }
+            _ = people.find(in: frame)
+            guard people.found, let r = people.last else {
+                votes = 0
+                if let face, kind != .person {
+                    drop(img)
+                    start(.person, around: face, size: 0.2, aspect: aspect)
+                }
+                return
+            }
+            if kind == .person, let b = box {
+                let i = b.intersection(r)
+                let s = i.isNull ? 0 : i.width * i.height
+                if s / max(b.width * b.height + r.width * r.height - s, 0.0001) > 0.4 { return }
+            } else if kind == .thing {
+                // Someone has to stay a moment, and be big enough, before the focus leaves a thing.
+                votes += 1
+                guard votes >= 2, r.width * r.height > 0.04 else { return }
+            }
+            votes = 0
+            drop(img)
+            kind = .person
+            box = r
+            inside = CGPoint(x: 0.5, y: 0.68)
+            seen = VNDetectedObjectObservation(boundingBox: r)
+        }
+
+        private func start(_ k: Kind, around p: CGPoint, size: CGFloat, aspect: CGFloat) {
+            let w = size, h = size * aspect
+            let r = CGRect(x: min(max(p.x - w / 2, 0), 1 - w), y: min(max(1 - p.y - h / 2, 0), 1 - h), width: w, height: h)
+            kind = k
+            box = r
+            inside = CGPoint(x: (p.x - r.minX) / w, y: (1 - p.y - r.minY) / h)
+            seen = VNDetectedObjectObservation(boundingBox: r)
+            weak = 0
+        }
+
+        private func lose(_ img: CIImage) {
+            if kind == .tap { tapLost = true }
+            drop(img)
+        }
+
+        private func drop(_ img: CIImage) {
+            if let seen {
+                // Vision only has a few trackers; hand this one back.
+                let r = VNTrackObjectRequest(detectedObjectObservation: seen)
+                r.isLastFrame = true
+                try? handler.perform([r], on: img)
+            }
+            handler = VNSequenceRequestHandler()
+            seen = nil; box = nil; kind = nil
+            weak = 0
+        }
+    }
+
+    /// Outline of the people in the viewfinder.
+    final class PeopleOutline {
+        private let request: VNGeneratePersonSegmentationRequest = {
+            let r = VNGeneratePersonSegmentationRequest()
+            r.qualityLevel = .balanced
+            r.outputPixelFormat = kCVPixelFormatType_OneComponent8
+            return r
+        }()
+
+        func find(in frame: CIImage) -> CIImage? {
+            let img = RecipeRenderer.normalized(frame), k = 768 / max(img.extent.width, img.extent.height)
+            try? VNImageRequestHandler(ciImage: img.transformed(by: CGAffineTransform(scaleX: k, y: k)), options: [:]).perform([request])
+            return request.results?.first.map { CIImage(cvPixelBuffer: $0.pixelBuffer, options: [.colorSpace: NSNull()]) }
+        }
+    }
+
     final class SubjectFinder {
-        private var last: CGRect?
+        fileprivate(set) var last: CGRect?
+        /// Somebody was really there in the latest picture.
+        private(set) var found = false
         private var lastSeen = Date.distantPast
         private let request: VNDetectHumanRectanglesRequest = {
             let r = VNDetectHumanRectanglesRequest()
@@ -340,7 +500,7 @@ enum Portrait {
             return r
         }()
 
-        func reset() { last = nil }
+        func reset() { last = nil; found = false }
 
         /// Chest of the main person (0…1 from the top-left), if there is one.
         func find(in frame: CIImage) -> CGPoint? {
@@ -361,6 +521,7 @@ enum Portrait {
             if let best = people.max(by: { score($0) < score($1) }), pick == nil || score(best) > score(pick!) * 2.5 {
                 if pick != nil || last == nil || Date().timeIntervalSince(lastSeen) > 0.8 { pick = best }
             }
+            found = pick != nil
             guard let r = pick else {
                 if Date().timeIntervalSince(lastSeen) > 1.5 { last = nil }
                 return last.map(Self.chest)

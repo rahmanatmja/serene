@@ -213,7 +213,7 @@ final class CameraModel: NSObject, ObservableObject {
                 if dualMode { dualMode = false }
             }
             portraitFocus = nil
-            lock.lock(); _focusAt = nil; lock.unlock()
+            lock.lock(); _focusAt = nil; _target = nil; _focusToken += 1; lock.unlock()
             rebuildRig()
         }
     }
@@ -502,11 +502,27 @@ final class CameraModel: NSObject, ObservableObject {
             reapplyVideoConfig()
         }
     }
-    @Published var stabilization: Bool = (UserDefaults.standard.object(forKey: "stabilization") as? Bool) ?? true {
+    /// Natural keeps the rhythm of walking and only takes out the small shakes; strong holds the picture still.
+    enum Steady: String, CaseIterable, Identifiable {
+        case natural, strong, off
+        var id: String { rawValue }
+        var label: String { self == .natural ? L("Natural") : self == .strong ? L("Strong") : L("Off") }
+    }
+    @Published var steady: Steady = CameraModel.savedSteady() {
         didSet {
-            CameraModel.defaults.set(stabilization, forKey: "stabilization")
+            guard steady != oldValue else { return }
+            CameraModel.defaults.set(steady.rawValue, forKey: "steady")
             reapplyVideoConfig()
         }
+    }
+    private static func savedSteady() -> Steady {
+        if let v = UserDefaults.standard.string(forKey: "steady").flatMap(Steady.init) { return v }
+        // Switched off in an earlier version.
+        return UserDefaults.standard.object(forKey: "stabilization") as? Bool == false ? .off : .natural
+    }
+    /// About half the size: fine for every day, less to work with in an edit.
+    @Published var smallVideo = UserDefaults.standard.bool(forKey: "smallVideo") {
+        didSet { CameraModel.defaults.set(smallVideo, forKey: "smallVideo"); updateMinutesLeft() }
     }
     @Published private(set) var position: AVCaptureDevice.Position = .back
     /// Double exposure: the next two shots are blended into one photo.
@@ -643,6 +659,7 @@ final class CameraModel: NSObject, ObservableObject {
     private var recorder: FilmRecorder?
     private var recordFrame = 0
     private var recordFPS = 30
+    private var recordSmall = false
     private var recordStart = CMTime.zero
     private var recordEnd: CMTime?
     private var recordLookID: String?
@@ -682,6 +699,11 @@ final class CameraModel: NSObject, ObservableObject {
     private var _depth: CIImage?
     private var _depthFocus: Float = 0
     private var _focusAt: CGPoint?
+    /// The point the focus follows (back camera), and a count of new choices.
+    private var _target: CGPoint?
+    private var _focusToken = 0
+    private var _outline: (image: CIImage, time: Date)?
+    private var _following = false
     private var _renderLook: FilmLook = CameraModel.savedLook()
     private var _renderSettings: FilmSettings = CameraModel.savedLook().defaults
     private var _effectSeed = Int.random(in: 0..<1000)
@@ -723,9 +745,10 @@ final class CameraModel: NSObject, ObservableObject {
     var portraitPreview: LiveDepth? {
         lock.lock(); defer { lock.unlock() }
         guard let _depth else { return nil }
-        return LiveDepth(image: _depth, cells: _depthCells, focus: _depthFocus, scale: _depthScale, amount: Portrait.amount(fNumber: _fNumber))
+        return LiveDepth(image: _depth, cells: _depthCells, focus: _depthFocus, scale: _depthScale, amount: Portrait.amount(fNumber: _fNumber),
+                         outline: _outline.flatMap { Date().timeIntervalSince($0.time) < 0.4 ? $0.image : nil })
     }
-    struct LiveDepth { let image: CIImage, cells: Int, focus: Float, scale: Float, amount: Double }
+    struct LiveDepth { let image: CIImage, cells: Int, focus: Float, scale: Float, amount: Double, outline: CIImage? }
     private var _depthCells = 1
     private var _depthScale: Float = 1
     private var lastMap: Portrait.Map?       // depthQueue
@@ -748,6 +771,50 @@ final class CameraModel: NSObject, ObservableObject {
             self._person = p.map { ($0, Date()) }
             self.lock.unlock()
             self.finding = false
+        }
+    }
+
+    private let follower = Portrait.Follower()          // followQueue
+    private let peopleOutline = Portrait.PeopleOutline()
+    private let followQueue = DispatchQueue(label: "serene.follow", qos: .userInitiated)
+    private var keeper = Portrait.FocusKeeper()         // depthQueue
+    private var lastFollow = Date.distantPast           // depthQueue
+
+    /// Where a portrait taken now is in focus, the same as in the viewfinder.
+    private var portraitSpot: CGPoint? {
+        guard position == .back else { return portraitFocus ?? recentFace }
+        lock.lock(); defer { lock.unlock() }
+        return _target
+    }
+
+    /// Back camera: keeps the focus on the same thing while the phone moves. depthQueue.
+    private func followSubject() {
+        lock.lock()
+        let busy = _following, hot = _hot, tap = _focusAt, token = _focusToken
+        let face = _face.flatMap { Date().timeIntervalSince($0.time) < 0.5 ? $0.at : nil }
+        lock.unlock()
+        guard !busy, Date().timeIntervalSince(lastFollow) > (hot ? 0.15 : 0.03), let frame = latestFrame else { return }
+        lastFollow = Date()
+        lock.lock(); _following = true; lock.unlock()
+        let outlines = portraitMode && !hot
+        followQueue.async { [weak self] in
+            guard let self else { return }
+            autoreleasepool {
+                let p = self.follower.update(frame, tap: tap, token: token, face: face)
+                let someone = outlines && (self.follower.kind == .person || face != nil)
+                let shape = someone ? self.peopleOutline.find(in: frame) : nil
+                let lost = self.follower.tapLost && tap != nil
+                self.lock.lock()
+                if token == self._focusToken {
+                    self._target = p
+                    if let shape { self._outline = (shape, Date()) }
+                    // What was tapped is gone: automatic again.
+                    if lost { self._focusAt = nil }
+                }
+                self._following = false
+                self.lock.unlock()
+                if lost { DispatchQueue.main.async { if self.portraitFocus == tap { self.portraitFocus = nil } } }
+            }
         }
     }
 
@@ -934,6 +1001,7 @@ final class CameraModel: NSObject, ObservableObject {
         if captureMode == .video { applyCaptureMode(.video) }
         applyTotalZoom(keepZoom ? zoomBefore : 1)
         updateFlickerLoop()
+        updateTeleShutter()
         let list = presets
         DispatchQueue.main.async { self.lensPresets = list }
     }
@@ -1146,6 +1214,47 @@ final class CameraModel: NSObject, ObservableObject {
         }
     }
 
+    // MARK: 3x video: a fast shutter (sessionQueue)
+    private var teleTimer: DispatchSourceTimer?
+
+    /// Every step smears a 3x picture, and a steadied smear looks like trembling. 1/100 fits lamps at 50 Hz too.
+    /// In the dark the camera gets its light back.
+    private func updateTeleShutter() {
+        let want = captureMode == .video && rig == .physical && !dualOn && !antiFlicker
+        if !want {
+            guard teleTimer != nil else { return }
+            teleTimer?.cancel()
+            teleTimer = nil
+            if let d = device, abs(CMTimeGetSeconds(d.activeMaxExposureDuration) - 0.01) < 0.0005, (try? d.lockForConfiguration()) != nil {
+                d.activeMaxExposureDuration = .invalid
+                d.unlockForConfiguration()
+            }
+            return
+        }
+        guard teleTimer == nil else { return }
+        let t = DispatchSource.makeTimerSource(queue: sessionQueue)
+        t.schedule(deadline: .now() + 0.4, repeating: 0.5)
+        t.setEventHandler { [weak self] in self?.teleTick() }
+        teleTimer = t
+        t.resume()
+    }
+
+    private func teleTick() {
+        guard session.isRunning, let d = device, d.deviceType == .builtInTelephotoCamera,
+              d.exposureMode == .continuousAutoExposure else { return }
+        let fast = CMTime(value: 1, timescale: 100), f = d.activeFormat
+        guard f.minExposureDuration < fast, f.maxExposureDuration > fast else { return }
+        let now = CMTimeGetSeconds(d.exposureDuration), limited = abs(CMTimeGetSeconds(d.activeMaxExposureDuration) - 0.01) < 0.0005
+        // How much gain the fast shutter needs, compared with what the sensor has.
+        let gain = Double(d.iso) * now / 0.01 / Double(f.maxISO)
+        let next: CMTime
+        if limited { if gain > 0.6 || (d.exposureTargetOffset < -0.7 && now > 0.0095) { next = .invalid } else { return } }
+        else if gain < 0.35, d.exposureTargetOffset > -0.4 { next = fast } else { return }
+        guard (try? d.lockForConfiguration()) != nil else { return }
+        d.activeMaxExposureDuration = next
+        d.unlockForConfiguration()
+    }
+
     // MARK: Moon exposure (sessionQueue)
     private var moonTimer: DispatchSourceTimer?
     private weak var moonDevice: AVCaptureDevice?
@@ -1318,10 +1427,18 @@ final class CameraModel: NSObject, ObservableObject {
         }
         if let c = videoOutput.connection(with: .video), c.isVideoStabilizationSupported {
             // Serene's own Cinematic: the picture has to stay exactly on its distance map.
-            c.preferredVideoStabilizationMode = (captureMode == .video && stabilization && !isSoftCine(device)) ? .standard : .off
+            c.preferredVideoStabilizationMode = (captureMode == .video && steady != .off && !isSoftCine(device)) ? .standard : .off
         }
         if let c = recordOutput.connection(with: .video), c.isVideoStabilizationSupported, let d = device {
-            c.preferredVideoStabilizationMode = stabilization ? Self.bestStabilization(d.activeFormat) : .off
+            c.preferredVideoStabilizationMode = Self.stabilization(steady, d.activeFormat)
+        }
+    }
+
+    private static func stabilization(_ s: Steady, _ f: AVCaptureDevice.Format) -> AVCaptureVideoStabilizationMode {
+        switch s {
+        case .off: return .off
+        case .natural: return f.isVideoStabilizationModeSupported(.standard) ? .standard : .off
+        case .strong: return bestStabilization(f)
         }
     }
 
@@ -1367,7 +1484,7 @@ final class CameraModel: NSObject, ObservableObject {
         if silhouette { silhouette = false }
         position = position == .back ? .front : .back
         portraitFocus = nil
-        lock.lock(); _focusAt = nil; _depth = nil; lock.unlock()
+        lock.lock(); _focusAt = nil; _target = nil; _focusToken += 1; _outline = nil; _depth = nil; lock.unlock()
         let mode = captureMode
         sessionQueue.async { self.switchMode(mode) }
     }
@@ -1849,7 +1966,7 @@ final class CameraModel: NSObject, ObservableObject {
     /// Portrait: which spot stays sharp (upright portrait frame, 0…1 from the top-left); nil = automatic.
     func setPortraitFocus(_ p: CGPoint?) {
         portraitFocus = p
-        lock.lock(); _focusAt = p; _depthFocus = 0; lock.unlock()
+        lock.lock(); _focusAt = p; _target = p; _focusToken += 1; _depthFocus = 0; lock.unlock()
     }
 
     /// Vertical drag: exposure compensation (up = brighter).
@@ -2089,7 +2206,7 @@ final class CameraModel: NSObject, ObservableObject {
         _ = pendingPhotos.wait(timeout: .now() + 3)
         // One single change of the camera instead of several restarts; the last picture covers it.
         lens.begin(from: latestFrame, ratio: 1)
-        lock.lock(); _depth = nil; lock.unlock()
+        lock.lock(); _depth = nil; _outline = nil; lock.unlock()
         session.beginConfiguration()
         if isCine, #available(iOS 26.0, *) { currentInput?.isCinematicVideoCaptureEnabled = false }
         removeDepthOutput()
@@ -2115,6 +2232,7 @@ final class CameraModel: NSObject, ObservableObject {
         enableCinematicIfNeeded()
         applyTotalZoom(totalZoom)
         updateFlickerLoop()
+        updateTeleShutter()
         updateMoonLoop()
         updatePanLoop()
         relockColor()
@@ -2153,11 +2271,11 @@ final class CameraModel: NSObject, ObservableObject {
             return dims.width == size.0 && dims.height == size.1 && ok420 &&
                 f.videoSupportedFrameRateRanges.contains { $0.minFrameRate <= fps && fps <= $0.maxFrameRate }
         }
-        // Of the formats that fit, take the one with the strongest stabilisation (then the widest view).
+        // Of the formats that fit, take the one with the wanted stabilisation (then the widest view).
         func best(_ size: (Int32, Int32)) -> AVCaptureDevice.Format? {
             d.formats.filter { matches($0, size) }.max {
-                (Self.bestStabilization($0).rawValue, $0.videoFieldOfView)
-                    < (Self.bestStabilization($1).rawValue, $1.videoFieldOfView)
+                (Self.stabilization(steady, $0).rawValue, $0.videoFieldOfView)
+                    < (Self.stabilization(steady, $1).rawValue, $1.videoFieldOfView)
             }
         }
         var format = best(target)
@@ -2169,6 +2287,8 @@ final class CameraModel: NSObject, ObservableObject {
             let t = CMTime(value: 1, timescale: CMTimeScale(fps))
             d.activeVideoMinFrameDuration = t
             d.activeVideoMaxFrameDuration = t
+            // Focus glides instead of snapping back and forth while walking.
+            if d.isSmoothAutoFocusSupported { d.isSmoothAutoFocusEnabled = true }
         } else {
             DispatchQueue.main.async { self.toast = LF("%d fps is not available at this resolution", Int(fps)) }
         }
@@ -2233,6 +2353,7 @@ final class CameraModel: NSObject, ObservableObject {
         guard (try? d.lockForConfiguration()) != nil else { return }
         d.activeVideoMinFrameDuration = .invalid
         d.activeVideoMaxFrameDuration = .invalid
+        if d.isSmoothAutoFocusSupported { d.isSmoothAutoFocusEnabled = false }
         d.unlockForConfiguration()
     }
 
@@ -2291,7 +2412,7 @@ final class CameraModel: NSObject, ObservableObject {
         let unmirror = !dualLive && position == .front && !mirrorFront
         // A mirrored picture turns the same way as the screen; only the un-mirrored one turns the other way.
         let angle = unmirror ? outputAngle() : captureAngle
-        let now = captureTime(), lookID = look.id
+        let now = captureTime(), lookID = look.id, small = smallVideo
         recordTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             guard let self else { return }
             self.recordingSeconds += 1
@@ -2310,6 +2431,7 @@ final class CameraModel: NSObject, ObservableObject {
             self.recordLookID = lookID
             self.recordFrame = 0
             self.recordFPS = fps
+            self.recordSmall = small
             self.dropped = 0
             self.dropReason = ""
             self.recordAngle = angle
@@ -2373,7 +2495,7 @@ final class CameraModel: NSObject, ObservableObject {
     func updateMinutesLeft() {
         guard captureMode == .video else { if minutesLeft != nil { minutesLeft = nil }; return }
         let size = video4K && !dualLive ? (3840, 2160) : (1920, 1080)
-        let rate = Double(FilmRecorder.bitRate(width: size.0, height: size.1, fps: cinematic ? 24 : videoFPS)) / 8
+        let rate = Double(FilmRecorder.bitRate(width: size.0, height: size.1, fps: cinematic ? 24 : videoFPS, small: smallVideo)) / 8
         let m = Int(Double(max(Storage.free - 300_000_000, 0)) / rate / 60)
         let next = m < 20 ? m : nil
         if minutesLeft != next { minutesLeft = next }
@@ -2941,7 +3063,7 @@ final class CameraModel: NSObject, ObservableObject {
         var shotSettings = settings
         if portraitMode && depthSupported && !burst && !dualLive {
             shotSettings.portraitBlur = Portrait.amount(fNumber: aperture)
-            if let p = portraitFocus ?? recentFace {
+            if let p = portraitSpot {
                 var q = FramingCoach.toUpright(p, angle: captureAngle)
                 if position == .front && !mirrorFront { q.x = 1 - q.x }
                 shotSettings.focusX = Double(q.x)
@@ -3108,7 +3230,7 @@ extension CameraModel: AVCaptureVideoDataOutputSampleBufferDelegate, AVCaptureAu
         if let p = portraitPreview {
             // Cinematic at 3x: the blur of the viewfinder goes into the film.
             picture = Portrait.live(image, depth: Portrait.fit(p.image, to: image.extent), cells: p.cells,
-                                    focus: p.focus, scale: p.scale, amount: p.amount)
+                                    focus: p.focus, scale: p.scale, amount: p.amount, outline: p.outline)
         }
         film(picture, at: CMSampleBufferGetPresentationTimeStamp(sampleBuffer), audio: audio)
     }
@@ -3171,7 +3293,7 @@ extension CameraModel: AVCaptureVideoDataOutputSampleBufferDelegate, AVCaptureAu
         if recorder == nil {
             let w = Int(frame.extent.width) & ~1
             let h = Int(frame.extent.height) & ~1
-            recorder = FilmRecorder(width: w, height: h, fps: recordFPS, audioSettings: audio, context: videoContext)
+            recorder = FilmRecorder(width: w, height: h, fps: recordFPS, small: recordSmall, audioSettings: audio, context: videoContext)
             if recorder == nil {
                 wantsRecording = false
                 DispatchQueue.main.async {
@@ -3242,22 +3364,26 @@ extension CameraModel: AVCaptureDepthDataOutputDelegate {
     func depthDataOutput(_ output: AVCaptureDepthDataOutput, didOutput depthData: AVDepthData,
                          timestamp: CMTime, connection: AVCaptureConnection) {
         guard var map = Portrait.liveMap(depthData, front: position == .front) else { return }
-        findSubject()
+        let back = position == .back
+        if back { followSubject() } else { findSubject() }
         // Front (Face ID) and LiDAR measure; the pair of lenses estimates and needs a steadier hand.
         let guessed = device?.deviceType == .builtInDualCamera || device?.deviceType == .builtInDualWideCamera
         if guessed { map.median() }
         map.settle(with: lastMap, slow: guessed)
         lastMap = map
         lock.lock()
-        let tapped = _focusAt, before = _depthFocus, scaleBefore = _depthScale
+        let tapped = back ? _target : _focusAt, before = _depthFocus, scaleBefore = _depthScale
         lock.unlock()
-        let focus = map.disparity(at: tapped ?? recentFace), scale = map.scale(focus: focus)
+        let raw = map.disparity(at: back ? tapped : tapped ?? recentFace)
+        if before == 0 { keeper.reset() }
+        let focus = back ? keeper.step(raw, scale: scaleBefore) : raw
+        let scale = map.scale(focus: focus)
         lock.lock()
         _depth = map.image
         _depthCells = map.w
         // Glides to a new distance like a focus pull.
-        _depthFocus = before == 0 ? focus : before + (focus - before) * 0.25
-        _depthScale = before == 0 ? scale : scaleBefore + (scale - scaleBefore) * 0.25
+        _depthFocus = before == 0 || back ? focus : before + (focus - before) * 0.25
+        _depthScale = before == 0 ? scale : scaleBefore + (scale - scaleBefore) * (back ? 0.08 : 0.25)
         lock.unlock()
     }
 }

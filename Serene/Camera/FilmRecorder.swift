@@ -22,13 +22,13 @@ final class FilmRecorder {
     private let frame: Double          // seconds per frame
 
     /// Enough for leaves, water and grain: about 25 Mbit/s for 1080p at 60.
-    static func bitRate(width: Int, height: Int, fps: Int) -> Int {
+    static func bitRate(width: Int, height: Int, fps: Int, small: Bool) -> Int {
         let pixels = Double(width * height)
         let perPixel = (pixels > 4_000_000 ? 0.12 : 0.2) * (fps <= 30 ? 1.25 : 1)
-        return Int(pixels * Double(max(fps, 24)) * perPixel)
+        return Int(pixels * Double(max(fps, 24)) * perPixel * (small ? 0.48 : 1))
     }
 
-    init?(width: Int, height: Int, fps: Int, audioSettings: [String: Any]?, context: CIContext) {
+    init?(width: Int, height: Int, fps: Int, small: Bool, audioSettings: [String: Any]?, context: CIContext) {
         frame = 1 / Double(max(fps, 1))
         let name = "Serene-\(Int(Date().timeIntervalSince1970)).mov"
         url = FileManager.default.temporaryDirectory.appendingPathComponent(name)
@@ -49,7 +49,7 @@ final class FilmRecorder {
                 AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2,
             ],
             AVVideoCompressionPropertiesKey: [
-                AVVideoAverageBitRateKey: Self.bitRate(width: width, height: height, fps: fps),
+                AVVideoAverageBitRateKey: Self.bitRate(width: width, height: height, fps: fps, small: small),
                 AVVideoExpectedSourceFrameRateKey: fps,
                 AVVideoMaxKeyFrameIntervalKey: fps,
             ],

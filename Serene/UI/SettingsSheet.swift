@@ -85,11 +85,17 @@ struct SettingsSheet: View {
                         Text("30 fps").tag(30)
                         Text("60 fps").tag(60)
                     }
-                    Toggle(L("Stabilisation"), isOn: $camera.stabilization)
+                    Picker(L("Stabilisation"), selection: $camera.steady) {
+                        ForEach(CameraModel.Steady.allCases) { Text($0.label).tag($0) }
+                    }
+                    Picker(L("Video size"), selection: $camera.smallVideo) {
+                        Text(L("High")).tag(false)
+                        Text(L("Small")).tag(true)
+                    }
                 } header: {
                     Text(L("Video"))
                 } footer: {
-                    Text(L("4K applies the look to every frame live, which is heavy: if the video stutters, use 1080p.\n\nStabilisation is at its strongest while recording, so the video can be a little tighter than the viewfinder."))
+                    Text(L("4K applies the look to every frame live, which is heavy: if the video stutters, use 1080p.\n\nStabilisation: Natural keeps the feel of walking and only softens small shakes. Strong is for standing still.\n\nVideo size: Small is about half of High."))
                 }
 
                 Section {

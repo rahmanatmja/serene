@@ -313,6 +313,27 @@ struct ModeSheet: View {
 
     @ViewBuilder
     private var videoModes: some View {
+        if !camera.dualMode {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(L("Stabilisation")).font(.system(size: 16, weight: .semibold))
+            Picker(L("Stabilisation"), selection: $camera.steady) {
+                ForEach(CameraModel.Steady.allCases) { Text($0.label).tag($0) }
+            }
+            .pickerStyle(.segmented)
+        }
+        .padding(14)
+        .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(Color.white.opacity(0.06)))
+        }
+        VStack(alignment: .leading, spacing: 10) {
+            Text(L("Video size")).font(.system(size: 16, weight: .semibold))
+            Picker(L("Video size"), selection: $camera.smallVideo) {
+                Text(L("High")).tag(false)
+                Text(L("Small")).tag(true)
+            }
+            .pickerStyle(.segmented)
+        }
+        .padding(14)
+        .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(Color.white.opacity(0.06)))
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Text(L("Microphone")).font(.system(size: 16, weight: .semibold))
