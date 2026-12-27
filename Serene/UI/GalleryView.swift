@@ -239,8 +239,10 @@ struct GalleryView: View {
             guard let item else { return }
             loadingImport = true
             if item.isMovie {
+                let picked = Date()
                 item.loadTransferable(type: MovieFile.self) { result in
-                    DispatchQueue.main.async {
+                    // Not before the photo library has closed completely.
+                    DispatchQueue.main.asyncAfter(deadline: .now() + max(1 + picked.timeIntervalSinceNow, 0)) {
                         loadingImport = false
                         pickerItem = nil
                         if case .success(let film?) = result { importingVideo = ImportedVideo(url: film.url) }
@@ -263,7 +265,7 @@ struct GalleryView: View {
             PhotoViewer(items: model.items, start: item, gallery: model) { model.load() }
         }
         .fullScreenCover(item: $importingVideo) { film in
-            VideoFilterView(url: film.url) { model.load() }
+            VideoFilterView(url: film.url, onSaved: { model.load() }, onClose: { importingVideo = nil })
         }
         .fullScreenCover(item: $importing) { photo in
             EditorView(source: .imported(photo.data, uti: photo.uti)) { model.load() }
@@ -277,7 +279,7 @@ extension GalleryView {
         let rollReady = RollStore.shared.rolls.contains { !$0.developed && $0.isReady }
         return HStack {
             Menu {
-                Button { showImport = true } label: { Label(L("Import photo"), systemImage: "plus") }
+                Button { showImport = true } label: { Label(L("Import photo or video"), systemImage: "plus") }
                 Button { showRolls = true } label: {
                     Label(L("Film rolls"), systemImage: rollReady ? "film.fill" : "film")
                 }

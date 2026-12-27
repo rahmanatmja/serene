@@ -49,6 +49,9 @@ jobs:
       - name: Portrait blur check (no line where two blurs meet)
         run: bash Checks/portrait.sh
 
+      - name: Video import check (film like from a DJI camera)
+        run: bash Checks/video.sh
+
       - name: Generate Xcode project
         run: xcodegen generate
 

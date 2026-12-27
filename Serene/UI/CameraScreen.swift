@@ -172,8 +172,10 @@ struct CameraScreen: View {
             guard let item else { return }
             if item.isMovie {
                 loadingVideo = true
+                let picked = Date()
                 item.loadTransferable(type: MovieFile.self) { result in
-                    DispatchQueue.main.async {
+                    // Not before the photo library has closed completely.
+                    DispatchQueue.main.asyncAfter(deadline: .now() + max(1 + picked.timeIntervalSinceNow, 0)) {
                         loadingVideo = false
                         pickerItem = nil
                         if case .success(let film?) = result {
@@ -223,7 +225,7 @@ struct CameraScreen: View {
         }
         .overlay { if loadingVideo { VideoLoading() } }
         .fullScreenCover(item: $importingVideo, onDismiss: { camera.start(); camera.refreshThumbnail() }) { film in
-            VideoFilterView(url: film.url) { camera.toast = L("Video saved to the Serene album") }
+            VideoFilterView(url: film.url, onSaved: { camera.toast = L("Video saved to the Serene album") }, onClose: { importingVideo = nil })
         }
         .fullScreenCover(item: $importing, onDismiss: { camera.refreshThumbnail() }) { photo in
             EditorView(source: .imported(photo.data, uti: photo.uti)) {}
@@ -894,6 +896,7 @@ struct CameraScreen: View {
                 PhotosPicker(selection: $pickerItem, matching: .any(of: [.images, .videos]), preferredItemEncoding: .current, photoLibrary: .shared()) {
                     icon("photo.badge.plus")
                 }
+                .accessibilityLabel(L("Import photo or video"))
                 Button { camera.doubleExposure.toggle() } label: {
                     icon("square.on.square", on: camera.doubleExposure)
                 }

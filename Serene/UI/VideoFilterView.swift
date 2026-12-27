@@ -59,37 +59,35 @@ final class VideoFilterModel: ObservableObject {
 
     let player = AVPlayer()
     private let url: URL
-    private let asset: AVURLAsset
+    private var source: VideoLook.Source?
     private let box = Box(FilmLook.natural, FilmLook.natural.defaults)
     private let context = CIContext(options: [.cacheIntermediates: false])
     private let effectSeed = Int.random(in: 0..<1000)
-    private var fps = 30.0
     private var shown: AVMutableVideoComposition?
     private var ticker: Any?
     private var ender: NSObjectProtocol?
     private var redrawing = false, redrawAgain = false
     private var export: AVAssetExportSession?
     private var poll: Timer?
-    private var closed = false
+    private var loading = false
 
     init(url: URL) {
         self.url = url
-        asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
     }
 
     @MainActor
     func load() async {
-        guard !ready else { return }
+        guard !ready, !loading else { return }
+        loading = true
+        defer { loading = false }
         do {
-            guard let track = try await asset.loadTracks(withMediaType: .video).first else { error = L("Could not open the video"); return }
-            fps = Double(try await track.load(.nominalFrameRate))
-            if fps < 1 { fps = 30 }
-            length = try await asset.load(.duration).seconds
+            let film = try await VideoLook.open(url)
+            source = film
+            length = film.seconds
             // Smaller while choosing, so it plays smoothly; saving uses every pixel.
-            let c = try await composition(longest: 1280, box: box)
-            guard !closed else { return }
+            let c = try await VideoLook.composition(film, longest: 1280, context: context, paint: paint(box))
             shown = c
-            let item = AVPlayerItem(asset: asset)
+            let item = AVPlayerItem(asset: film.asset)
             item.videoComposition = c
             player.replaceCurrentItem(with: item)
             ticker = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 10), queue: .main) { [weak self] t in
@@ -104,41 +102,18 @@ final class VideoFilterModel: ObservableObject {
             ready = true
             toggle()
         } catch {
-            self.error = L("Could not open the video")
+            let e = error as NSError
+            self.error = L("Could not open the video") + "\n\(e.domain) \(e.code)"
         }
     }
 
-    private func composition(longest: CGFloat, box: Box) async throws -> AVMutableVideoComposition {
-        let context = context, seed = effectSeed, rate = min(fps, 60)
-        let c = try await AVMutableVideoComposition.videoComposition(with: asset, applyingCIFiltersWithHandler: { request in
-            autoreleasepool {
-                let size = request.renderSize, frame = CGRect(origin: .zero, size: size)
-                var img = RecipeRenderer.normalized(request.sourceImage)
-                if abs(img.extent.width - size.width) > 0.5 || abs(img.extent.height - size.height) > 0.5 {
-                    img = img.clampedToExtent().transformed(by: CGAffineTransform(scaleX: size.width / img.extent.width, y: size.height / img.extent.height))
-                }
-                img = img.cropped(to: frame)
-                let now = box.now
-                if !now.plain {
-                    let n = max(Int((request.compositionTime.seconds * rate).rounded()), 0)
-                    img = FilmPipeline.apply(img, look: now.look, settings: now.settings,
-                                             grainSeed: CGFloat(n % 211) * 37, effectSeed: seed)
-                }
-                request.finish(with: img.cropped(to: frame), context: context)
-            }
-        })
-        let full = c.renderSize, k = min(longest / max(full.width, full.height, 1), 1)
-        func even(_ v: CGFloat) -> CGFloat { max((v * k / 2).rounded() * 2, 2) }
-        c.renderSize = CGSize(width: even(full.width), height: even(full.height))
-        // HDR films are brought to normal range: the looks are made for that.
-        c.colorPrimaries = AVVideoColorPrimaries_ITU_R_709_2
-        c.colorTransferFunction = AVVideoTransferFunction_ITU_R_709_2
-        c.colorYCbCrMatrix = AVVideoYCbCrMatrix_ITU_R_709_2
-        if fps > 61 {
-            c.sourceTrackIDForFrameTiming = kCMPersistentTrackID_Invalid
-            c.frameDuration = CMTime(value: 1, timescale: 60)
+    private func paint(_ box: Box) -> (CIImage, Int) -> CIImage {
+        let seed = effectSeed
+        return { img, n in
+            let now = box.now
+            return now.plain ? img : FilmPipeline.apply(img, look: now.look, settings: now.settings,
+                                                        grainSeed: CGFloat(n % 211) * 37, effectSeed: seed)
         }
-        return c
     }
 
     private func push() {
@@ -179,20 +154,19 @@ final class VideoFilterModel: ObservableObject {
 
     @MainActor
     func save(done: @escaping () -> Void) async {
-        guard ready, progress == nil else { return }
+        guard ready, progress == nil, let source else { return }
         error = nil
         let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
         guard Storage.free > Int64(size) * 2 + 200_000_000 else { error = L("Not enough storage to save this video"); return }
         pause()
         progress = 0
         let fixed = Box(look, settings), lookID = look.id
-        guard let c = try? await composition(longest: 3840, box: fixed),
-              let e = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetHEVCHighestQuality) else {
+        guard let c = try? await VideoLook.composition(source, longest: 3840, context: context, paint: paint(fixed)),
+              let e = AVAssetExportSession(asset: source.asset, presetName: AVAssetExportPresetHEVCHighestQuality) else {
             progress = nil
             error = L("Could not save the video")
             return
         }
-        guard !closed else { return }
         let out = FileManager.default.temporaryDirectory.appendingPathComponent("Serene-\(Int(Date().timeIntervalSince1970)).mov")
         try? FileManager.default.removeItem(at: out)
         e.outputURL = out
@@ -231,15 +205,13 @@ final class VideoFilterModel: ObservableObject {
 
     func cancelSaving() { export?.cancelExport() }
 
-    func close() {
-        closed = true
-        cancelSaving()
+    /// Only when the page is really gone: SwiftUI can report a page as gone while it is still opening.
+    deinit {
         poll?.invalidate()
-        pause()
+        export?.cancelExport()
+        player.pause()
         if let ticker { player.removeTimeObserver(ticker) }
-        ticker = nil
         if let ender { NotificationCenter.default.removeObserver(ender) }
-        player.replaceCurrentItem(with: nil)
         try? FileManager.default.removeItem(at: url)
     }
 }
@@ -247,23 +219,26 @@ final class VideoFilterModel: ObservableObject {
 /// Puts a look on a film from the photo library; saved as a new video, the original stays as it is.
 struct VideoFilterView: View {
     var onSaved: () -> Void
-    @Environment(\.dismiss) private var dismiss
+    var onClose: () -> Void
+    @State private var gap = EdgeInsets()
     @Environment(\.scenePhase) private var scenePhase
     @StateObject private var model: VideoFilterModel
     @State private var adjusting = false
 
-    init(url: URL, onSaved: @escaping () -> Void) {
+    init(url: URL, onSaved: @escaping () -> Void, onClose: @escaping () -> Void) {
         self.onSaved = onSaved
+        self.onClose = onClose
         _model = StateObject(wrappedValue: VideoFilterModel(url: url))
     }
 
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Button(L("Cancel")) { if model.progress != nil { model.cancelSaving() } else { dismiss() } }
+                Button(L("Cancel")) { if model.progress != nil { model.cancelSaving() } else { onClose() } }
+                    .frame(minWidth: 60, minHeight: 44, alignment: .leading).contentShape(Rectangle())
                 Spacer()
                 Button {
-                    Task { await model.save { onSaved(); dismiss() } }
+                    Task { await model.save { onSaved(); onClose() } }
                 } label: { Text(L("Save")).bold() }
                 .disabled(!model.ready || model.progress != nil)
             }
@@ -344,15 +319,32 @@ struct VideoFilterView: View {
             .padding(.horizontal, 40)
             .padding(.vertical, 12)
         }
-        .background(Color.black.ignoresSafeArea())
+        .padding(.top, gap.top)
+        .padding(.bottom, gap.bottom)
+        .background {
+            GeometryReader { g in
+                Color.black.ignoresSafeArea()
+                    .onAppear { measure(g.safeAreaInsets) }
+                    .onChange(of: g.safeAreaInsets) { _, i in measure(i) }
+            }
+        }
         .foregroundStyle(.white)
         .preferredColorScheme(.dark)
         .task { await model.load() }
-        .onDisappear { model.close() }
+        .onDisappear { model.pause() }
         .onChange(of: scenePhase) { _, p in if p != .active { model.pause() } }
     }
 
     @State private var held: UUID?
+
+    /// The status bar covers the buttons when SwiftUI doesn't know about it (seen in LiveContainer): add what is missing.
+    private func measure(_ known: EdgeInsets) {
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        let real = scene?.windows.map(\.safeAreaInsets).max { $0.top < $1.top } ?? .zero
+        let bar = scene?.statusBarManager?.statusBarFrame.height ?? 0
+        let next = EdgeInsets(top: max(max(real.top, bar) - known.top, 0), leading: 0, bottom: max(real.bottom - known.bottom, 0), trailing: 0)
+        if next != gap { gap = next }
+    }
 
     private func time(_ s: Double) -> String {
         let t = Int(s.isFinite ? s : 0)
