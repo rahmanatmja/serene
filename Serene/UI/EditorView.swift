@@ -327,6 +327,7 @@ struct EditorView: View {
                                 }
                             }
                         }
+                    LookNameTag(look: model.look, presetID: model.activePresetID)
                     if showOriginal {
                         VStack {
                             Text(L("Original"))

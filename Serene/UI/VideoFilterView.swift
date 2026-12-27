@@ -247,6 +247,8 @@ struct VideoFilterView: View {
 
             ZStack {
                 PlayerLayerView(player: model.player)
+                LookNameTag(look: model.look, presetID: model.activePresetID)
+                    .padding(.bottom, 150)      // above the play button
                 if !model.ready && model.error == nil { ProgressView() }
                 if model.ready && !model.playing && model.progress == nil && !model.plain {
                     Image(systemName: "play.fill").font(.system(size: 26))

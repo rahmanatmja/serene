@@ -121,3 +121,41 @@ struct ToastView: View {
             .padding(.horizontal, 30)
     }
 }
+
+/// The name of the look, for a moment over the picture when another one is chosen.
+struct LookNameTag: View {
+    let look: FilmLook
+    let presetID: String?
+    @State private var shown: String?
+    @State private var turn = 0
+
+    private var name: String {
+        presetID.flatMap { id in PresetStore.shared.presets.first { $0.id == id }?.name } ?? look.name
+    }
+
+    var body: some View {
+        ZStack {
+            if let shown {
+                Text(shown)
+                    .font(.system(size: 24, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.center)
+                    .minimumScaleFactor(0.7)
+                    .shadow(color: .black.opacity(0.55), radius: 8)
+                    .shadow(color: .black.opacity(0.5), radius: 1.5)
+                    .padding(.horizontal, 30)
+                    .transition(.opacity)
+            }
+        }
+        .allowsHitTesting(false)
+        .onChange(of: "\(look.id)|\(presetID ?? "")") { _, _ in
+            turn += 1
+            let mine = turn
+            withAnimation(.easeOut(duration: 0.12)) { shown = name }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
+                if mine == turn { withAnimation(.easeIn(duration: 0.35)) { shown = nil } }
+            }
+        }
+    }
+}

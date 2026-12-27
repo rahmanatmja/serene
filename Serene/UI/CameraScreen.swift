@@ -401,6 +401,9 @@ struct CameraScreen: View {
                 topBar.padding(.top, topInset - 12)
                 if !showLooks { bottomPills.padding(.bottom, bottomInset - 14) }
 
+                LookNameTag(look: camera.look, presetID: camera.activePresetID)
+                    .position(x: size.width / 2, y: size.height * 0.4)
+
                 Color.black.opacity(flash ? 0.85 : 0).allowsHitTesting(false)
             }
         }
