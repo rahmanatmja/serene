@@ -155,6 +155,9 @@ final class CameraModel: NSObject, ObservableObject {
     @Published private(set) var dualLive = false
     /// Dual: the front camera is the big picture and the back one the small picture.
     @Published private(set) var dualSwapped = false
+    /// Dual: where the small picture was dragged to.
+    @Published var dualPlace = DualComposer.place { didSet { DualComposer.place = dualPlace } }
+    func keepDualPlace() { CameraModel.defaults.set([Double(dualPlace.x), Double(dualPlace.y)], forKey: "dualPlace") }
     /// The big picture in the viewfinder comes from the front camera.
     var mainIsFront: Bool { dualLive ? dualSwapped : position == .front }
     private var dualBackData: Data?

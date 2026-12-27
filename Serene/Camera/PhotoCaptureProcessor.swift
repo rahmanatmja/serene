@@ -300,8 +300,18 @@ final class PhotoCaptureProcessor: NSObject, AVCapturePhotoCaptureDelegate {
 enum DualComposer {
     static let widthShare: CGFloat = 0.3, marginShare: CGFloat = 0.035
 
-    /// `angle`: how the phone was held. The inset is in the top-left corner of the screen,
-    /// which is another corner of the photo when the phone is sideways.
+    /// Where the small picture sits on the screen: 0…1 of the way from left to right and from top to bottom.
+    static var place: CGPoint {
+        get { placeLock.lock(); defer { placeLock.unlock() }; return _place }
+        set { placeLock.lock(); _place = newValue; placeLock.unlock() }
+    }
+    private static let placeLock = NSLock()
+    private static var _place: CGPoint = {
+        guard let a = UserDefaults.standard.array(forKey: "dualPlace") as? [Double], a.count == 2 else { return CGPoint(x: 1, y: 0) }
+        return CGPoint(x: min(max(a[0], 0), 1), y: min(max(a[1], 0), 1))
+    }()
+
+    /// `angle`: how the phone was held; the same spot of the screen is elsewhere in the photo when it is sideways.
     static func compose(back: CIImage, front: CIImage, heldAt angle: CGFloat = 90) -> CIImage {
         let b = RecipeRenderer.normalized(back)
         let f = RecipeRenderer.normalized(front)
@@ -310,9 +320,15 @@ enum DualComposer {
         let k = side * widthShare / min(f.extent.width, f.extent.height)
         let w = f.extent.width * k, h = f.extent.height * k
         let margin = side * marginShare
-        let right = angle == 180 || angle == 270, bottom = angle == 0 || angle == 270
-        let rect = CGRect(x: right ? e.width - margin - w : margin,
-                          y: bottom ? margin : e.height - margin - h, width: w, height: h)
+        let p = place, at: CGPoint
+        switch angle {
+        case 180: at = CGPoint(x: 1 - p.y, y: p.x)
+        case 270: at = CGPoint(x: 1 - p.x, y: 1 - p.y)
+        case 0: at = CGPoint(x: p.y, y: 1 - p.x)
+        default: at = p
+        }
+        let rect = CGRect(x: margin + (e.width - w - margin * 2) * at.x,
+                          y: margin + (e.height - h - margin * 2) * (1 - at.y), width: w, height: h)
         let radius = side * widthShare * 0.12
         let inset = f.transformed(by: CGAffineTransform(scaleX: k, y: k))
             .transformed(by: CGAffineTransform(translationX: rect.minX, y: rect.minY))

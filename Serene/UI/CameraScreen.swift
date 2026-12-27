@@ -32,6 +32,7 @@ struct CameraScreen: View {
     @State private var showLooks = false
     @State private var drawerHeight: CGFloat = 276
     @State private var showQuick = false
+    @State private var dualDragStart: CGPoint?
     @State private var showRoll = false
     @ObservedObject private var rolls = RollStore.shared
     @State private var manualControl: ManualControl? = nil
@@ -116,17 +117,18 @@ struct CameraScreen: View {
                     .onTapGesture { withAnimation(.easeOut(duration: 0.15)) { showQuick = false } }
                 VStack {
                     HStack {
-                        Spacer()
+                        if !buttonsLeft { Spacer() }
                         MorePopover(camera: camera, showGrid: $showGrid,
                                     openRatio: { showQuick = false; showRatio = true },
                                     openModes: { showQuick = false; showModes = true },
                                     openSettings: { showQuick = false; showSettings = true })
+                        if buttonsLeft { Spacer() }
                     }
                     Spacer()
                 }
                 .padding(.top, l.card.minY + l.topInset + 54)
                 .padding(.horizontal, 22)
-                .transition(.scale(scale: 0.85, anchor: .topTrailing).combined(with: .opacity))
+                .transition(.scale(scale: 0.85, anchor: buttonsLeft ? .topLeading : .topTrailing).combined(with: .opacity))
             }
 
             if !tipsSeen && camera.permission == .authorized {
@@ -274,6 +276,10 @@ struct CameraScreen: View {
                     )
                 }
 
+                if camera.dualLive && camera.dualShowBoth && coach.phase == .off {
+                    dualHandle(in: size, covered: bottomInset > 20 ? bottomInset : 0)
+                }
+
                 if let frame {
                     FrameOverlay(rect: frame, label: camera.cropFactor > 1.01 ? "\(camera.focalLength)mm" : nil)
                 }
@@ -381,7 +387,40 @@ struct CameraScreen: View {
     /// Dual: where the small picture is drawn (tap it to swap the cameras).
     private func dualInsetRect(in size: CGSize) -> CGRect {
         let w = size.width * DualComposer.widthShare, m = size.width * DualComposer.marginShare
-        return CGRect(x: m, y: m, width: w, height: w * 4 / 3)
+        let h = w * 4 / 3, p = camera.dualPlace
+        return CGRect(x: m + (size.width - w - m * 2) * p.x, y: m + (size.height - h - m * 2) * p.y, width: w, height: h)
+    }
+
+    /// Drag the small picture anywhere (not under the controls); close to an edge it settles on it. Tap: swap.
+    private func dualHandle(in size: CGSize, covered: CGFloat) -> some View {
+        let r = dualInsetRect(in: size), m = size.width * DualComposer.marginShare
+        let across = max(size.width - r.width - m * 2, 1), down = max(size.height - r.height - m * 2, 1)
+        let lowest = min(max((size.height - covered - r.height - m * 2) / down, 0), 1)
+        func moved(_ d: CGSize) -> CGPoint {
+            let from = dualDragStart ?? camera.dualPlace
+            return CGPoint(x: min(max(from.x + d.width / across, 0), 1), y: min(max(from.y + d.height / down, 0), lowest))
+        }
+        return Color.clear
+            .contentShape(Rectangle())
+            .frame(width: r.width, height: r.height)
+            .onTapGesture { camera.flipCamera() }
+            .gesture(DragGesture(minimumDistance: 6, coordinateSpace: .global)
+                .onChanged { g in
+                    if dualDragStart == nil { dualDragStart = camera.dualPlace }
+                    camera.dualPlace = moved(g.translation)
+                }
+                .onEnded { g in
+                    var p = moved(g.translation)
+                    let near: CGFloat = 0.12
+                    p.x = p.x < near ? 0 : p.x > 1 - near ? 1 : p.x
+                    p.y = p.y < near ? 0 : p.y > lowest - near ? lowest : p.y
+                    camera.dualPlace = p
+                    camera.keepDualPlace()
+                    dualDragStart = nil
+                    UISelectionFeedbackGenerator().selectionChanged()
+                })
+            .accessibilityLabel(L("Small picture"))
+            .position(x: r.midX, y: r.midY)
     }
 
     /// The crop frame (ratio / full-screen shape + digital zoom), in Frame zoom style.
@@ -394,12 +433,33 @@ struct CameraScreen: View {
         return CGRect(x: (size.width - w) / 2, y: (size.height - h) / 2, width: w, height: h)
     }
 
+    /// Dual: the other camera's picture is in the corner.
+    private var smallPicture: Bool { camera.dualLive || camera.dualHolding }
+
+    /// The small picture is where the buttons usually are: they change sides.
+    private var buttonsLeft: Bool {
+        smallPicture && camera.dualShowBoth && camera.dualPlace.x > 0.45 && camera.dualPlace.y < 0.15
+    }
+
+    private var cornerButtons: some View {
+        HStack(spacing: 0) {
+            Button {
+                UISelectionFeedbackGenerator().selectionChanged()
+                coach.toggle(camera)
+            } label: { cornerIcon("wand.and.stars", on: coach.phase != .off) }
+            .accessibilityLabel(L("Help me frame"))
+            Button {
+                withAnimation(.easeOut(duration: 0.18)) { showQuick.toggle() }
+            } label: { cornerIcon("ellipsis") }
+        }
+    }
+
     private var topBar: some View {
         VStack {
             HStack(alignment: .top) {
-                // Dual: this corner belongs to the small picture.
+                if buttonsLeft { cornerButtons.padding(.top, -6).padding(.leading, -6) }
                 VStack(alignment: .leading, spacing: 5) {
-                    if camera.dualLive || camera.dualHolding { EmptyView() } else {
+                    if smallPicture { EmptyView() } else {
                     if camera.aeafLocked { badge(L("AE/AF LOCK")) }
                     if let roll = rolls.active, camera.captureMode == .photo {
                         badge("🎞 \(roll.shots.count)/\(roll.size)")
@@ -453,17 +513,7 @@ struct CameraScreen: View {
                 if camera.tooHot { badge(L("HOT")) }
                 }
                 Spacer()
-                HStack(spacing: 0) {
-                    Button {
-                        UISelectionFeedbackGenerator().selectionChanged()
-                        coach.toggle(camera)
-                    } label: { cornerIcon("wand.and.stars", on: coach.phase != .off) }
-                    .accessibilityLabel(L("Help me frame"))
-                    Button {
-                        withAnimation(.easeOut(duration: 0.18)) { showQuick.toggle() }
-                    } label: { cornerIcon("ellipsis") }
-                }
-                .padding(.top, -6).padding(.trailing, -6)
+                if !buttonsLeft { cornerButtons.padding(.top, -6).padding(.trailing, -6) } else { Color.clear.frame(width: 84, height: 1) }
             }
             .padding(12)
             Spacer()
