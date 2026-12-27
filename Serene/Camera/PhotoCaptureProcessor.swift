@@ -1,3 +1,4 @@
+import SwiftUI
 import AVFoundation
 import CoreImage.CIFilterBuiltins
 import CoreImage
@@ -298,7 +299,7 @@ final class PhotoCaptureProcessor: NSObject, AVCapturePhotoCaptureDelegate {
 /// Big picture with the other camera's picture as a rounded inset.
 /// Used by the viewfinder and the photo, so both look the same.
 enum DualComposer {
-    static let widthShare: CGFloat = 0.3, marginShare: CGFloat = 0.035
+    static let widthShare: CGFloat = 0.337, marginShare: CGFloat = 0.026
 
     /// Where the small picture sits on the screen: 0…1 of the way from left to right and from top to bottom.
     static var place: CGPoint {
@@ -329,25 +330,46 @@ enum DualComposer {
         }
         let rect = CGRect(x: margin + (e.width - w - margin * 2) * at.x,
                           y: margin + (e.height - h - margin * 2) * (1 - at.y), width: w, height: h)
-        let radius = side * widthShare * 0.12
+        guard let shape = shape(Int(w.rounded()), Int(h.rounded())) else { return b }
+        let toRect = CGAffineTransform(scaleX: rect.width / shape.mask.extent.width, y: rect.height / shape.mask.extent.height)
+            .concatenating(CGAffineTransform(translationX: rect.minX, y: rect.minY))
         let inset = f.transformed(by: CGAffineTransform(scaleX: k, y: k))
             .transformed(by: CGAffineTransform(translationX: rect.minX, y: rect.minY))
+        let blend = CIFilter.blendWithAlphaMask()
+        blend.inputImage = shape.line.transformed(by: toRect).composited(over: inset)
+        blend.backgroundImage = b
+        blend.maskImage = shape.mask.transformed(by: toRect)
+        return (blend.outputImage ?? b).cropped(to: e)
+    }
 
-        let maskF = CIFilter.roundedRectangleGenerator()
-        maskF.extent = rect
-        maskF.radius = Float(radius)
-        maskF.color = .white
-        let ringF = CIFilter.roundedRectangleGenerator()
-        ringF.extent = rect.insetBy(dx: -side * 0.006, dy: -side * 0.006)
-        ringF.radius = Float(radius * 1.05)
-        ringF.color = CIColor(red: 0, green: 0, blue: 0)
-        guard let mask = maskF.outputImage, let border = ringF.outputImage else { return b }
-        let withRing = border.composited(over: b)
-        let blend = CIFilter.blendWithMask()
-        blend.inputImage = inset
-        blend.backgroundImage = withRing
-        blend.maskImage = mask
-        return (blend.outputImage ?? withRing).cropped(to: e)
+    private static var shapes: [Int: (mask: CIImage, line: CIImage)] = [:]
+    private static let shapeLock = NSLock()
+
+    /// Smooth corners like everywhere in iOS, and no frame: only a hair-thin shade along the edge.
+    private static func shape(_ w: Int, _ h: Int) -> (mask: CIImage, line: CIImage)? {
+        shapeLock.lock(); defer { shapeLock.unlock() }
+        let key = w * 100_000 + h
+        if let s = shapes[key] { return s }
+        let r = CGRect(x: 0, y: 0, width: w, height: h), short = CGFloat(min(w, h))
+        let path = Path(roundedRect: r, cornerRadius: short * 0.14, style: .continuous).cgPath
+        func draw(_ paint: (CGContext) -> Void) -> CIImage? {
+            guard let c = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                                    space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+            paint(c)
+            return c.makeImage().map { CIImage(cgImage: $0) }
+        }
+        guard w > 4, h > 4,
+              let mask = draw({ $0.addPath(path); $0.setFillColor(CGColor(gray: 1, alpha: 1)); $0.fillPath() }),
+              let line = draw({
+                  $0.addPath(path); $0.clip()
+                  $0.addPath(path)
+                  $0.setStrokeColor(CGColor(gray: 0, alpha: 0.25))
+                  $0.setLineWidth(max(short * 0.0065, 1) * 2)       // the outer half is cut off
+                  $0.strokePath()
+              }) else { return nil }
+        if shapes.count > 8 { shapes.removeAll() }
+        shapes[key] = (mask, line)
+        return shapes[key]
     }
 }
 
