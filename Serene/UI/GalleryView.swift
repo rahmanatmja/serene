@@ -172,6 +172,7 @@ struct GalleryView: View {
     @State private var viewing: AssetItem?
     @State private var pickerItem: PhotosPickerItem?
     @State private var importing: ImportedPhoto?
+    @State private var importingVideo: ImportedVideo?
     @State private var loadingImport = false
     @State private var selecting = false
     @State private var showRolls = false
@@ -237,6 +238,16 @@ struct GalleryView: View {
         .onChange(of: pickerItem) { _, item in
             guard let item else { return }
             loadingImport = true
+            if item.isMovie {
+                item.loadTransferable(type: MovieFile.self) { result in
+                    DispatchQueue.main.async {
+                        loadingImport = false
+                        pickerItem = nil
+                        if case .success(let film?) = result { importingVideo = ImportedVideo(url: film.url) }
+                    }
+                }
+                return
+            }
             let uti = item.supportedContentTypes.first?.identifier ?? "public.jpeg"
             item.loadTransferable(type: Data.self) { result in
                 DispatchQueue.main.async {
@@ -250,6 +261,9 @@ struct GalleryView: View {
         }
         .fullScreenCover(item: $viewing) { item in
             PhotoViewer(items: model.items, start: item, gallery: model) { model.load() }
+        }
+        .fullScreenCover(item: $importingVideo) { film in
+            VideoFilterView(url: film.url) { model.load() }
         }
         .fullScreenCover(item: $importing) { photo in
             EditorView(source: .imported(photo.data, uti: photo.uti)) { model.load() }
@@ -324,7 +338,7 @@ extension GalleryView {
                                            .init(color: .black.opacity(0.85), location: 0.45),
                                            .init(color: .clear, location: 1)], startPoint: .top, endPoint: .bottom)
             .ignoresSafeArea(edges: .top))
-        .photosPicker(isPresented: $showImport, selection: $pickerItem, matching: .images, photoLibrary: .shared())
+        .photosPicker(isPresented: $showImport, selection: $pickerItem, matching: .any(of: [.images, .videos]), preferredItemEncoding: .current, photoLibrary: .shared())
     }
 
     func filterName(_ f: GalleryFilter) -> String {

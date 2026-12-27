@@ -42,6 +42,8 @@ struct CameraScreen: View {
     @State private var burstWork: DispatchWorkItem?
     @State private var pickerItem: PhotosPickerItem?
     @State private var importing: ImportedPhoto?
+    @State private var importingVideo: ImportedVideo?
+    @State private var loadingVideo = false
     @Environment(\.scenePhase) private var scenePhase
 
     /// Where everything goes. The controls sit in exactly the same place for every ratio; only the card changes.
@@ -136,7 +138,7 @@ struct CameraScreen: View {
                     .transition(.opacity)
             }
 
-            HardwareShutter { if !showGallery && importing == nil { shoot() } }
+            HardwareShutter { if !showGallery && importing == nil && importingVideo == nil { shoot() } }
                 .frame(width: 1, height: 1)
                 .allowsHitTesting(false)
 
@@ -158,7 +160,7 @@ struct CameraScreen: View {
         .onChange(of: showLevel) { _, on in if on { level.start() } else { level.stop() } }
         .onChange(of: scenePhase) { _, phase in
             if phase != .active && camera.isRecording { camera.stopRecording() }
-            if phase == .active && !showGallery && importing == nil { camera.start() }
+            if phase == .active && !showGallery && importing == nil && importingVideo == nil { camera.start() }
             else if phase == .background { camera.stop() }
         }
         .onChange(of: camera.captureMode) { _, _ in coach.stop(); camera.updateMinutesLeft() }
@@ -168,6 +170,20 @@ struct CameraScreen: View {
         .onChange(of: camera.dualSwapped) { _, _ in coach.stop() }
         .onChange(of: pickerItem) { _, item in
             guard let item else { return }
+            if item.isMovie {
+                loadingVideo = true
+                item.loadTransferable(type: MovieFile.self) { result in
+                    DispatchQueue.main.async {
+                        loadingVideo = false
+                        pickerItem = nil
+                        if case .success(let film?) = result {
+                            camera.stop()
+                            importingVideo = ImportedVideo(url: film.url)
+                        } else { camera.toast = L("Could not open the video") }
+                    }
+                }
+                return
+            }
             let uti = item.supportedContentTypes.first?.identifier ?? "public.jpeg"
             item.loadTransferable(type: Data.self) { result in
                 DispatchQueue.main.async {
@@ -204,6 +220,10 @@ struct CameraScreen: View {
         .fullScreenCover(isPresented: $showGallery, onDismiss: { camera.start() }) {
             GalleryView { showGallery = false }
                 .preferredColorScheme(.dark)
+        }
+        .overlay { if loadingVideo { VideoLoading() } }
+        .fullScreenCover(item: $importingVideo, onDismiss: { camera.start(); camera.refreshThumbnail() }) { film in
+            VideoFilterView(url: film.url) { camera.toast = L("Video saved to the Serene album") }
         }
         .fullScreenCover(item: $importing, onDismiss: { camera.refreshThumbnail() }) { photo in
             EditorView(source: .imported(photo.data, uti: photo.uti)) {}
@@ -871,7 +891,7 @@ struct CameraScreen: View {
             trayView.transition(.opacity)
         } else {
             HStack(spacing: 0) {
-                PhotosPicker(selection: $pickerItem, matching: .images, photoLibrary: .shared()) {
+                PhotosPicker(selection: $pickerItem, matching: .any(of: [.images, .videos]), preferredItemEncoding: .current, photoLibrary: .shared()) {
                     icon("photo.badge.plus")
                 }
                 Button { camera.doubleExposure.toggle() } label: {

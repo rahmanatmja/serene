@@ -359,3 +359,16 @@ struct VideoFilterView: View {
         return String(format: "%d:%02d", t / 60, t % 60)
     }
 }
+
+/// While a film is copied (or fetched from iCloud).
+struct VideoLoading: View {
+    var body: some View {
+        VStack(spacing: 10) {
+            ProgressView().tint(.white)
+            Text(L("Opening the video…")).font(.footnote)
+        }
+        .foregroundStyle(.white)
+        .padding(22)
+        .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(.black.opacity(0.7)))
+    }
+}
