@@ -52,6 +52,9 @@ jobs:
       - name: Video import check (film like from a DJI camera)
         run: bash Checks/video.sh
 
+      - name: Photo direction check (phone turned over)
+        run: bash Checks/hold.sh
+
       - name: Generate Xcode project
         run: xcodegen generate
 

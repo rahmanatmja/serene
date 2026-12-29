@@ -2370,11 +2370,7 @@ final class CameraModel: NSObject, ObservableObject {
             // Pointing (almost) straight down or up there is no horizon.
             let tilt = hypot(g.x, g.y) > 0.5 ? atan2(g.x, -g.y) * 180 / .pi : 0
             self.rollDegrees = tilt - (tilt / 90).rounded() * 90
-            if abs(g.x) > 0.7 && abs(g.x) > abs(g.y) {
-                angle = g.x < 0 ? 0 : 180           // top of phone pointing left : right
-            } else if abs(g.y) > 0.6 {
-                angle = g.y < 0 ? 90 : 270           // upright : upside down
-            }
+            angle = HoldAngle.next(x: g.x, y: g.y, current: angle)
             if angle != self.captureAngle {
                 self.captureAngle = angle
                 self.isLandscape = angle == 0 || angle == 180
