@@ -12,5 +12,5 @@ S
 xcrun -sdk macosx metal -fcikernel -c Serene/Filters/FilmKernels.ci.metal -o "$T/k.air"
 xcrun -sdk macosx metallib -cikernel "$T/k.air" -o "$T/default.metallib"
 cp Checks/portrait.swift "$T/main.swift"
-xcrun -sdk macosx swiftc -O -target x86_64-apple-macos15.0 "$T/main.swift" "$T/Stubs.swift" "$T/Kernels.swift" Serene/Filters/Portrait.swift -o "$T/check"
+xcrun -sdk macosx swiftc -O -target $(uname -m)-apple-macos15.0 "$T/main.swift" "$T/Stubs.swift" "$T/Kernels.swift" Serene/Filters/Portrait.swift -o "$T/check"
 "$T/check"

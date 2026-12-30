@@ -55,10 +55,13 @@ jobs:
       - name: Photo direction check (phone turned over)
         run: bash Checks/hold.sh
 
+      # Machines are scarce: compile the app even when a check failed, so one wait shows every problem. Nothing is released then.
       - name: Generate Xcode project
+        if: success() || failure()
         run: xcodegen generate
 
       - name: Build (unsigned)
+        if: success() || failure()
         run: |
           set -o pipefail
           xcodebuild \

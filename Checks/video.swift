@@ -1,4 +1,6 @@
+import AppKit
 import AVFoundation
+import ImageIO
 import CoreImage
 import Photos
 
@@ -44,7 +46,23 @@ do {
     }
     for _ in 0..<100 where paired == nil { try await Task.sleep(nanoseconds: 100_000_000) }
     print("live tracks", kinds, "window", part, "paired", paired as Any)
-    ok = ok && kinds.contains("meta") && paired == true
+    // Photos may not answer on a build machine, so the parts are also checked one by one: the same name in both, and the mark.
+    let half = AVURLAsset(url: movie)
+    var inMovie: String?
+    for m in try await half.load(.metadata) where m.identifier?.rawValue == "mdta/com.apple.quicktime.content.identifier" { inMovie = try await m.load(.stringValue) }
+    let props = CGImageSourceCreateWithURL(still as CFURL, nil).flatMap { CGImageSourceCopyPropertiesAtIndex($0, 0, nil) as? [String: Any] }
+    let inPhoto = (props?[kCGImagePropertyMakerAppleDictionary as String] as? [String: Any])?["17"] as? String
+    var mark: Double?
+    if let t = try await half.loadTracks(withMediaType: .metadata).first {
+        let r = try AVAssetReader(asset: half), o = AVAssetReaderTrackOutput(track: t, outputSettings: nil), a = AVAssetReaderOutputMetadataAdaptor(assetReaderTrackOutput: o)
+        r.add(o)
+        r.startReading()
+        while let g = a.nextTimedMetadataGroup() {
+            if g.items.contains(where: { $0.identifier?.rawValue == "mdta/com.apple.quicktime.still-image-time" }) { mark = g.timeRange.start.seconds }
+        }
+    }
+    print("live names", inMovie == id, inPhoto == id, "mark", mark as Any)
+    ok = ok && kinds.contains("meta") && inMovie == id && inPhoto == id && mark.map { abs($0 - part.still) < 0.02 } == true
     let w = LiveMaker.window(length: 10, at: 9.9)
     ok = ok && abs(w.start - 7) < 0.001 && w.duration == 3 && w.still > 2.8
     print(ok ? "video OK" : "video FAILED")
