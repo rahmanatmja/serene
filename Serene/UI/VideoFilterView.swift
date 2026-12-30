@@ -153,12 +153,14 @@ final class VideoFilterModel: ObservableObject {
     func reset() { settings = look.defaults }
 
     @MainActor
-    func save(done: @escaping () -> Void) async {
+    /// `live`: up to three seconds around the shown moment as a Live Photo, instead of the whole video.
+    func save(live: Bool = false, done: @escaping () -> Void) async {
         guard ready, progress == nil, let source else { return }
         error = nil
         let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
         guard Storage.free > Int64(size) * 2 + 200_000_000 else { error = L("Not enough storage to save this video"); return }
         pause()
+        let part = LiveMaker.window(length: length, at: seconds)
         progress = 0
         let fixed = Box(look, settings), lookID = look.id
         guard let c = try? await VideoLook.composition(source, longest: 3840, context: context, paint: paint(fixed)),
@@ -172,6 +174,9 @@ final class VideoFilterModel: ObservableObject {
         e.outputURL = out
         e.outputFileType = .mov
         e.videoComposition = c
+        if live {
+            e.timeRange = CMTimeRange(start: CMTime(seconds: part.start, preferredTimescale: 600), duration: CMTime(seconds: part.duration, preferredTimescale: 600))
+        }
         export = e
         UIApplication.shared.isIdleTimerDisabled = true
         poll = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { [weak self] _ in
@@ -190,6 +195,10 @@ final class VideoFilterModel: ObservableObject {
                     if status != .cancelled { self?.error = L("Saving stopped. Keep Serene open until it is done.") }
                     return
                 }
+                if live {
+                    Task { await self?.finishLive(out, part: part, composition: c, lookID: lookID, done: done) }
+                    return
+                }
                 PhotoLibrary.shared.saveVideo(out, lookID: lookID) { r in
                     DispatchQueue.main.async {
                         self?.progress = nil
@@ -200,6 +209,38 @@ final class VideoFilterModel: ObservableObject {
                     }
                 }
             }
+        }
+    }
+
+    @MainActor
+    private func finishLive(_ film: URL, part: (start: Double, duration: Double, still: Double),
+                            composition: AVVideoComposition, lookID: String, done: @escaping () -> Void) async {
+        defer { try? FileManager.default.removeItem(at: film) }
+        let id = UUID().uuidString
+        let movie = FileManager.default.temporaryDirectory.appendingPathComponent("live-\(id).mov")
+        do {
+            guard let source else { throw LiveMaker.Problem.failed }
+            let images = AVAssetImageGenerator(asset: source.asset)
+            images.videoComposition = composition
+            images.requestedTimeToleranceBefore = CMTime(value: 1, timescale: 15)
+            images.requestedTimeToleranceAfter = CMTime(value: 1, timescale: 15)
+            let shot = try await images.image(at: CMTime(seconds: part.start + part.still, preferredTimescale: 600)).image
+            guard let photo = LiveMaker.photo(shot, id: id) else { throw LiveMaker.Problem.failed }
+            try await LiveMaker.movie(from: film, to: movie, still: CMTime(seconds: part.still, preferredTimescale: 600), id: id)
+            PhotoLibrary.shared.saveLive(photo: photo, photoUTI: UTType.heic.identifier, movie: movie, lookID: lookID) { r in
+                try? FileManager.default.removeItem(at: movie)
+                DispatchQueue.main.async {
+                    self.progress = nil
+                    switch r {
+                    case .success: done()
+                    case .failure(let e): self.error = e.localizedDescription
+                    }
+                }
+            }
+        } catch {
+            try? FileManager.default.removeItem(at: movie)
+            progress = nil
+            self.error = L("Could not make a Live Photo")
         }
     }
 
@@ -218,14 +259,14 @@ final class VideoFilterModel: ObservableObject {
 
 /// Puts a look on a film from the photo library; saved as a new video, the original stays as it is.
 struct VideoFilterView: View {
-    var onSaved: () -> Void
+    var onSaved: (String) -> Void
     var onClose: () -> Void
     @State private var gap = EdgeInsets()
     @Environment(\.scenePhase) private var scenePhase
     @StateObject private var model: VideoFilterModel
     @State private var adjusting = false
 
-    init(url: URL, onSaved: @escaping () -> Void, onClose: @escaping () -> Void) {
+    init(url: URL, onSaved: @escaping (String) -> Void, onClose: @escaping () -> Void) {
         self.onSaved = onSaved
         self.onClose = onClose
         _model = StateObject(wrappedValue: VideoFilterModel(url: url))
@@ -238,7 +279,17 @@ struct VideoFilterView: View {
                     .frame(minWidth: 60, minHeight: 44, alignment: .leading).contentShape(Rectangle())
                 Spacer()
                 Button {
-                    Task { await model.save { onSaved(); onClose() } }
+                    Task { await model.save(live: true) { onSaved(L("Live Photo saved to the Serene album")); onClose() } }
+                } label: {
+                    Label("Live", systemImage: "livephoto").font(.system(size: 14, weight: .semibold))
+                        .padding(.horizontal, 12).frame(height: 32)
+                        .background(Capsule().fill(.white.opacity(0.14)))
+                }
+                .accessibilityLabel(L("Save as Live Photo"))
+                .disabled(!model.ready || model.progress != nil)
+                .padding(.trailing, 10)
+                Button {
+                    Task { await model.save { onSaved(L("Video saved to the Serene album")); onClose() } }
                 } label: { Text(L("Save")).bold() }
                 .disabled(!model.ready || model.progress != nil)
             }

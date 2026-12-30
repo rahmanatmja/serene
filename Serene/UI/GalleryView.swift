@@ -265,7 +265,7 @@ struct GalleryView: View {
             PhotoViewer(items: model.items, start: item, gallery: model) { model.load() }
         }
         .fullScreenCover(item: $importingVideo) { film in
-            VideoFilterView(url: film.url, onSaved: { model.load() }, onClose: { importingVideo = nil })
+            VideoFilterView(url: film.url, onSaved: { _ in model.load() }, onClose: { importingVideo = nil })
         }
         .fullScreenCover(item: $importing) { photo in
             EditorView(source: .imported(photo.data, uti: photo.uti)) { model.load() }

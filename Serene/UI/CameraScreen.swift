@@ -225,7 +225,7 @@ struct CameraScreen: View {
         }
         .overlay { if loadingVideo { VideoLoading() } }
         .fullScreenCover(item: $importingVideo, onDismiss: { camera.start(); camera.refreshThumbnail() }) { film in
-            VideoFilterView(url: film.url, onSaved: { camera.toast = L("Video saved to the Serene album") }, onClose: { importingVideo = nil })
+            VideoFilterView(url: film.url, onSaved: { camera.toast = $0 }, onClose: { importingVideo = nil })
         }
         .fullScreenCover(item: $importing, onDismiss: { camera.refreshThumbnail() }) { photo in
             EditorView(source: .imported(photo.data, uti: photo.uti)) {}

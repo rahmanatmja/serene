@@ -1,5 +1,6 @@
 import AVFoundation
 import CoreImage
+import Photos
 
 let url = URL(fileURLWithPath: CommandLine.arguments[1]), context = CIContext()
 do {
@@ -27,6 +28,25 @@ do {
         print("saved", e.status == .completed, size as Any, "sound tracks", sound, e.error as Any)
         ok = ok && e.status == .completed && sound == 1
     }
+    // Live Photo: let Apple's own reader decide whether the two files belong together.
+    let part = LiveMaker.window(length: 1.2, at: 0.7), id = UUID().uuidString
+    let dir = FileManager.default.temporaryDirectory
+    let still = dir.appendingPathComponent("\(id).heic"), movie = dir.appendingPathComponent("\(id).mov")
+    guard let photo = LiveMaker.photo(shot, id: id) else { throw LiveMaker.Problem.failed }
+    try photo.write(to: still)
+    try await LiveMaker.movie(from: out, to: movie, still: CMTime(seconds: part.still, preferredTimescale: 600), id: id)
+    let kinds = try await AVURLAsset(url: movie).load(.tracks).map(\.mediaType.rawValue)
+    var paired: Bool?
+    PHLivePhoto.request(withResourceFileURLs: [still, movie], placeholderImage: nil, targetSize: .zero, contentMode: .default) { p, info in
+        if (info[PHLivePhotoInfoIsDegradedKey] as? Bool) == true { return }
+        paired = p != nil
+        if p == nil { print("live info", info) }
+    }
+    for _ in 0..<100 where paired == nil { try await Task.sleep(nanoseconds: 100_000_000) }
+    print("live tracks", kinds, "window", part, "paired", paired as Any)
+    ok = ok && kinds.contains("meta") && paired == true
+    let w = LiveMaker.window(length: 10, at: 9.9)
+    ok = ok && abs(w.start - 7) < 0.001 && w.duration == 3 && w.still > 2.8
     print(ok ? "video OK" : "video FAILED")
     exit(ok ? 0 : 1)
 } catch {
