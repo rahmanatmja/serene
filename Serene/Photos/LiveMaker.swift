@@ -7,21 +7,12 @@ import UniformTypeIdentifiers
 enum LiveMaker {
     enum Problem: Error { case failed }
 
-    /// The part of a film that is used: at most three seconds around `at`. The still is `still` seconds into it.
-    static func window(length: Double, at: Double) -> (start: Double, duration: Double, still: Double) {
-        let d = min(length, 3), t = min(max(at, 0), length)
-        let start = min(max(t - d / 2, 0), length - d)
-        // The very last moment has no picture any more.
-        return (start, d, min(max(t - start, 0), max(d - 0.05, 0)))
-    }
-
-    static func photo(_ image: CGImage, id: String) -> Data? {
+    static func photo(_ image: CGImage, id: String? = nil) -> Data? {
         let data = NSMutableData()
         guard let d = CGImageDestinationCreateWithData(data, UTType.heic.identifier as CFString, 1, nil) else { return nil }
-        CGImageDestinationAddImage(d, image, [
-            kCGImageDestinationLossyCompressionQuality: 0.92,
-            kCGImagePropertyMakerAppleDictionary: ["17": id],
-        ] as CFDictionary)
+        var props: [CFString: Any] = [kCGImageDestinationLossyCompressionQuality: 0.92]
+        if let id { props[kCGImagePropertyMakerAppleDictionary] = ["17": id] }
+        CGImageDestinationAddImage(d, image, props as CFDictionary)
         return CGImageDestinationFinalize(d) ? data as Data : nil
     }
 

@@ -9,6 +9,8 @@ enum VideoLook {
         let asset: AVMutableComposition
         let fps: Double
         let seconds: Double
+        /// Size as it is seen, before turning or cutting.
+        let size: CGSize
     }
 
     /// Only the film and its sound. Action cameras also store a preview picture, motion data and more as
@@ -36,11 +38,36 @@ enum VideoLook {
         }
         var fps = Double(try await film.load(.nominalFrameRate))
         if !(fps >= 1) { fps = 30 }
-        return Source(asset: out, fps: fps, seconds: range.duration.seconds)
+        let box = CGRect(origin: .zero, size: try await film.load(.naturalSize)).applying(v.preferredTransform)
+        return Source(asset: out, fps: fps, seconds: range.duration.seconds, size: CGSize(width: abs(box.width), height: abs(box.height)))
+    }
+
+    /// The sound at another loudness; nil = as filmed.
+    static func mix(_ source: Source, volume: Double) -> AVAudioMix? {
+        guard volume < 0.995 else { return nil }
+        let m = AVMutableAudioMix()
+        m.inputParameters = source.asset.tracks(withMediaType: .audio).map { t in
+            let p = AVMutableAudioMixInputParameters(track: t)
+            p.setVolume(Float(max(volume, 0)), at: .zero)
+            return p
+        }
+        return m
+    }
+
+    /// One picture at full size; the exact one, or its nearest neighbour when the film ends there.
+    static func picture(_ source: Source, at seconds: Double, composition: AVVideoComposition) async throws -> CGImage {
+        let g = AVAssetImageGenerator(asset: source.asset)
+        g.videoComposition = composition
+        g.requestedTimeToleranceBefore = .zero
+        g.requestedTimeToleranceAfter = .zero
+        let t = CMTime(seconds: seconds, preferredTimescale: 600)
+        if let exact = try? await g.image(at: t).image { return exact }
+        g.requestedTimeToleranceBefore = CMTime(value: 1, timescale: 5)
+        return try await g.image(at: t).image
     }
 
     /// `longest`: longest side of the result. `paint` gets the upright picture and its number.
-    static func composition(_ source: Source, longest: CGFloat, context: CIContext,
+    static func composition(_ source: Source, longest: CGFloat, shape: VideoShape = VideoShape(), context: CIContext,
                             paint: @escaping (CIImage, Int) -> CIImage) async throws -> AVMutableVideoComposition {
         let rate = min(source.fps, 60)
         let c = try await AVMutableVideoComposition.videoComposition(with: source.asset, applyingCIFiltersWithHandler: { request in
@@ -48,15 +75,12 @@ enum VideoLook {
                 let size = request.renderSize, frame = CGRect(origin: .zero, size: size)
                 var img = request.sourceImage
                 let e = img.extent
-                img = img.transformed(by: CGAffineTransform(translationX: -e.minX, y: -e.minY))
-                if abs(e.width - size.width) > 0.5 || abs(e.height - size.height) > 0.5 {
-                    img = img.clampedToExtent().transformed(by: CGAffineTransform(scaleX: size.width / e.width, y: size.height / e.height))
-                }
+                img = shape.apply(img.transformed(by: CGAffineTransform(translationX: -e.minX, y: -e.minY)), size: size)
                 let n = max(Int((request.compositionTime.seconds * rate).rounded()), 0)
-                request.finish(with: paint(img.cropped(to: frame), n).cropped(to: frame), context: context)
+                request.finish(with: paint(img, n).cropped(to: frame), context: context)
             }
         })
-        let full = c.renderSize, k = min(longest / max(full.width, full.height, 1), 1)
+        let full = shape.rect(in: shape.turned(c.renderSize)).size, k = min(longest / max(full.width, full.height, 1), 1)
         func even(_ v: CGFloat) -> CGFloat { max((v * k / 2).rounded() * 2, 2) }
         c.renderSize = CGSize(width: even(full.width), height: even(full.height))
         // HDR films are brought to normal range: the looks are made for that.

@@ -31,7 +31,7 @@ do {
         ok = ok && e.status == .completed && sound == 1
     }
     // Live Photo: let Apple's own reader decide whether the two files belong together.
-    let part = LiveMaker.window(length: 1.2, at: 0.7), id = UUID().uuidString
+    let part = (start: 0.0, duration: 1.2, still: 0.7), id = UUID().uuidString
     let dir = FileManager.default.temporaryDirectory
     let still = dir.appendingPathComponent("\(id).heic"), movie = dir.appendingPathComponent("\(id).mov")
     guard let photo = LiveMaker.photo(shot, id: id) else { throw LiveMaker.Problem.failed }
@@ -63,8 +63,47 @@ do {
     }
     print("live names", inMovie == id, inPhoto == id, "mark", mark as Any)
     ok = ok && kinds.contains("meta") && inMovie == id && inPhoto == id && mark.map { abs($0 - part.still) < 0.02 } == true
-    let w = LiveMaker.window(length: 10, at: 9.9)
-    ok = ok && abs(w.start - 7) < 0.001 && w.duration == 3 && w.still > 2.8
+    // The chosen piece.
+    var w = VideoSpan(length: 10, least: 0.5, most: 3, around: 9.9)
+    func near(_ s: VideoSpan, _ a: Double, _ b: Double) -> Bool { abs(s.lo - a) < 0.001 && abs(s.hi - b) < 0.001 }
+    var spans = near(w, 7, 10)
+    w.move(to: 2); spans = spans && near(w, 2, 5)
+    w.start(4.9); spans = spans && near(w, 4.9, 5.4)
+    w.end(9); spans = spans && near(w, 6, 9)
+    w.start(1); spans = spans && near(w, 1, 4)
+    w.end(-5); spans = spans && near(w, 0, 0.5)
+    print("spans", spans)
+    // Turn once to the right: what was on the left is on top. Then cut 9:16 out of it, at the right end.
+    let red = CIImage(color: .red).cropped(to: CGRect(x: 0, y: 0, width: 400, height: 300))
+    let both = red.composited(over: CIImage(color: .blue).cropped(to: CGRect(x: 0, y: 0, width: 800, height: 300)))
+    var shape = VideoShape(turns: 1)
+    func colour(_ i: CIImage, _ x: CGFloat, _ y: CGFloat) -> String {
+        var p = [UInt8](repeating: 0, count: 4)
+        context.render(i, toBitmap: &p, rowBytes: 4, bounds: CGRect(x: x, y: y, width: 1, height: 1), format: .RGBA8, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!)
+        return p[0] > 200 ? "red" : p[2] > 200 ? "blue" : "\(p)"
+    }
+    let turned = shape.apply(both, size: CGSize(width: 300, height: 800))
+    var cuts = turned.extent == CGRect(x: 0, y: 0, width: 300, height: 800) && colour(turned, 150, 790) == "red" && colour(turned, 150, 10) == "blue"
+    shape = VideoShape(aspect: 9.0 / 16, x: 1)
+    let cut = shape.apply(both, size: CGSize(width: 90, height: 160))
+    cuts = cuts && shape.rect(in: CGSize(width: 800, height: 300)).minX > 600 && colour(cut, 2, 80) == "blue"
+    shape.x = 0
+    cuts = cuts && colour(shape.apply(both, size: CGSize(width: 90, height: 160)), 88, 80) == "red"
+    print("cuts", cuts)
+    // A piece of the film, 1:1, without sound; and one picture out of it.
+    let square = try await VideoLook.composition(film, longest: 3840, shape: VideoShape(turns: 1, aspect: 1), context: context) { i, _ in i }
+    let one = try await VideoLook.picture(film, at: 1.19, composition: square)
+    let short = dir.appendingPathComponent("short-\(id).mov")
+    var trimmed = 0.0
+    if let e = AVAssetExportSession(asset: film.asset, presetName: AVAssetExportPresetHEVCHighestQuality) {
+        e.outputURL = short; e.outputFileType = .mov; e.videoComposition = square
+        e.audioMix = VideoLook.mix(film, volume: 0)
+        e.timeRange = CMTimeRange(start: CMTime(seconds: 0.3, preferredTimescale: 600), duration: CMTime(seconds: 0.5, preferredTimescale: 600))
+        await e.export()
+        trimmed = (try? await AVURLAsset(url: short).load(.duration).seconds) ?? 0
+    }
+    print("square", square.renderSize, one.width, one.height, "size", film.size, "trimmed to", trimmed)
+    ok = ok && spans && cuts && square.renderSize == CGSize(width: 360, height: 360) && one.width == 360 && abs(trimmed - 0.5) < 0.06
     print(ok ? "video OK" : "video FAILED")
     exit(ok ? 0 : 1)
 } catch {

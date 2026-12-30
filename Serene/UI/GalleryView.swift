@@ -615,6 +615,7 @@ struct PhotoViewer: View {
     @Environment(\.dismiss) private var dismiss
     @State private var selection: String = ""
     @State private var editing: AssetItem?
+    @State private var editingVideo: ImportedVideo?
     @State private var shareURL: URL?
     @State private var versions: [String: Int] = [:]
     @State private var currentRecipe: FilmRecipe?
@@ -633,7 +634,7 @@ struct PhotoViewer: View {
                 ForEach(liveItems) { item in
                     Group {
                         if item.asset.mediaType == .video {
-                            AssetVideo(asset: item.asset, active: selection == item.id)
+                            AssetVideo(asset: item.asset, active: selection == item.id && editingVideo == nil && !busy)
                         } else {
                             ZoomableAsset(asset: item.asset, version: versions[item.id] ?? 0)
                         }
@@ -688,6 +689,10 @@ struct PhotoViewer: View {
                     HStack(spacing: 34) {
                         if current?.asset.mediaType == .image {
                             Button { editing = current } label: { Image(systemName: "slider.horizontal.3") }
+                        } else if let item = current {
+                            Button { editVideo(item) } label: { Image(systemName: "slider.horizontal.3") }
+                                .accessibilityLabel(L("Edit"))
+                                .disabled(busy)
                         }
                         if let item = current {
                             Button { gallery.toggleFavorite(item) } label: {
@@ -718,6 +723,9 @@ struct PhotoViewer: View {
         .onChange(of: selection) { _, _ in loadRecipe(); playingLive = nil; prepareNeighbours() }
         .onChange(of: liveItems.map(\.id)) { _, ids in
             if ids.isEmpty { dismiss() } else if !ids.contains(selection) { selection = ids.last ?? "" }
+        }
+        .fullScreenCover(item: $editingVideo, onDismiss: onChanged) { film in
+            VideoFilterView(url: film.url, lookID: film.lookID, onSaved: { toast = $0 }, onClose: { editingVideo = nil })
         }
         .fullScreenCover(item: $editing) { item in
             EditorView(source: .asset(item.asset)) {
@@ -759,6 +767,16 @@ struct PhotoViewer: View {
         } label: {
             Image(systemName: "ellipsis.circle").font(.system(size: 18))
                 .frame(width: 44, height: 44)
+        }
+    }
+
+    /// Works on a copy, so the film in the library is never touched.
+    private func editVideo(_ item: AssetItem) {
+        busy = true
+        let look = gallery.looks[item.id] ?? LookIndex.shared.look(for: item.id)
+        MovieFile.copy(item.asset) { url in
+            busy = false
+            if let url { editingVideo = ImportedVideo(url: url, lookID: look) } else { toast = L("Could not open the video") }
         }
     }
 
