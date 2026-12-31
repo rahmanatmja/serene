@@ -846,6 +846,8 @@ final class CameraModel: NSObject, ObservableObject {
 
     // MARK: Lifecycle
     func start() {
+        wantsCamera = true
+        lastPicture = Date()
         startMotion()
         watchSystem()
         LocationTagger.shared.start()
@@ -872,6 +874,7 @@ final class CameraModel: NSObject, ObservableObject {
     }
 
     func stop() {
+        wantsCamera = false
         // Time to finish a clip while the app goes to the background.
         let task = UIApplication.shared.beginBackgroundTask()
         DispatchQueue.main.asyncAfter(deadline: .now() + 6) { UIApplication.shared.endBackgroundTask(task) }
@@ -1430,7 +1433,8 @@ final class CameraModel: NSObject, ObservableObject {
         }
         if let c = videoOutput.connection(with: .video), c.isVideoStabilizationSupported {
             // Serene's own Cinematic: the picture has to stay exactly on its distance map.
-            c.preferredVideoStabilizationMode = (captureMode == .video && steady != .off && !isSoftCine(device)) ? .standard : .off
+            let shake = captureMode == .video && steady != .off && !isSoftCine(device) && !session.outputs.contains(recordOutput)
+            c.preferredVideoStabilizationMode = shake ? .standard : .off
         }
         if let c = recordOutput.connection(with: .video), c.isVideoStabilizationSupported, let d = device {
             c.preferredVideoStabilizationMode = Self.stabilization(steady, d.activeFormat)
@@ -2174,8 +2178,9 @@ final class CameraModel: NSObject, ObservableObject {
             if !session.outputs.contains(audioOutput), session.canAddOutput(audioOutput) {
                 session.addOutput(audioOutput)
             }
-            // Cinematic renders every frame itself; one output is enough work.
-            if rig == .cinematic {
+            // A second output only for strong stabilisation, which delays its pictures too much for a viewfinder.
+            // Two stabilised outputs at once can bring down the camera service of iOS (the viewfinder freezes).
+            if rig == .cinematic || steady != .strong {
                 if session.outputs.contains(recordOutput) { session.removeOutput(recordOutput) }
             } else if !session.outputs.contains(recordOutput), session.canAddOutput(recordOutput) {
                 session.addOutput(recordOutput)
@@ -2436,6 +2441,8 @@ final class CameraModel: NSObject, ObservableObject {
             self.recordAngle = angle
             self.recordUnmirror = unmirror
             self.wantsRecording = true
+            // Films rather wait than lose a picture; the viewfinder alone always takes the newest.
+            self.videoOutput.alwaysDiscardsLateVideoFrames = false
             self.lock.lock(); self._filming = true; self.lock.unlock()
         }
     }
@@ -2474,8 +2481,11 @@ final class CameraModel: NSObject, ObservableObject {
         center.addObserver(forName: .AVCaptureSessionRuntimeError, object: session, queue: .main) { [weak self] note in
             guard let self else { return }
             self.saveInterrupted(L("Interrupted: the recording was saved up to here"))
-            if (note.userInfo?[AVCaptureSessionErrorKey] as? AVError)?.code == .mediaServicesWereReset { self.configureAndRun() }
+            let code = (note.userInfo?[AVCaptureSessionErrorKey] as? NSError)?.code ?? 0
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self.revive("\(code)") }
         }
+        // Whatever stopped it: a viewfinder without new pictures is noticed and started again.
+        Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in self?.watchFrames() }
         let heat: () -> Void = { [weak self] in
             guard let self else { return }
             let s = ProcessInfo.processInfo.thermalState, hot = s == .serious || s == .critical
@@ -2485,6 +2495,61 @@ final class CameraModel: NSObject, ObservableObject {
         }
         center.addObserver(forName: ProcessInfo.thermalStateDidChangeNotification, object: nil, queue: .main) { _ in heat() }
         heat()
+    }
+
+    // MARK: Frozen camera (main)
+    private var wantsCamera = false
+    private var lastSerial = 0, lastPicture = Date(), revivals = 0, revivedAt = Date.distantPast, reviving = false
+
+    private func watchFrames() {
+        let n = frameSerial, now = Date()
+        // Not running on purpose, busy with a long exposure, or taken by a call: not frozen.
+        let expected = wantsCamera && permission == .authorized && UIApplication.shared.applicationState == .active
+            && !session.isInterrupted && !reviving && (!isCapturing || now.timeIntervalSince(lastPicture) > 20)
+        if n != lastSerial || !expected {
+            if n != lastSerial, now.timeIntervalSince(revivedAt) > 15 { revivals = 0 }
+            lastSerial = n
+            lastPicture = now
+            return
+        }
+        guard now.timeIntervalSince(lastPicture) > (dualMode ? 5 : 2.5) else { return }
+        saveInterrupted(L("Interrupted: the recording was saved up to here"))
+        revive("0")
+    }
+
+    /// After a crash of the camera service the session still says that it runs, but nothing comes any more:
+    /// it has to be stopped and started, and if that is not enough the lens is connected again.
+    private func revive(_ code: String) {
+        guard wantsCamera, !reviving, UIApplication.shared.applicationState == .active else { return }
+        guard revivals < 4 else {
+            if revivals == 4 { revivals += 1; toast = LF("The camera doesn't answer (%@). Close Serene and open it again.", code) }
+            return
+        }
+        revivals += 1
+        reviving = true
+        revivedAt = Date()
+        let again = revivals > 1, before = frameSerial, crashed = code != "0"
+        sessionQueue.async {
+            // It may only have been slow: a start or a change of the lens was still in the queue.
+            if !crashed {
+                usleep(400_000)
+                if self.frameSerial != before { DispatchQueue.main.async { self.reviving = false; self.lastPicture = Date() }; return }
+            }
+            if self.dualOn {
+                self.dualBroke(Int(code) ?? 0)
+            } else if self.configured {
+                self.drainRecording()
+                self.session.stopRunning()
+                if again { self.switchMode(self.captureMode, keepZoom: true) }
+                self.session.startRunning()
+            }
+            DispatchQueue.main.async {
+                self.reviving = false
+                self.lastPicture = Date()
+                // After "the recording was saved", so that one can be read first.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { self.toast = LF("Camera restarted (%@)", code) }
+            }
+        }
     }
 
     @Published private(set) var tooHot = false
@@ -2576,6 +2641,7 @@ final class CameraModel: NSObject, ObservableObject {
     private func finishRecording() {
         guard wantsRecording else { return }
         wantsRecording = false
+        videoOutput.alwaysDiscardsLateVideoFrames = true
         lock.lock(); _filming = false; lock.unlock()
         let lost = dropped, why = dropReason
         pendingAudio.removeAll()
@@ -3213,10 +3279,11 @@ extension CameraModel: AVCaptureVideoDataOutputSampleBufferDelegate, AVCaptureAu
         }
         guard let buffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
         let image = CIImage(cvPixelBuffer: buffer)
-        if output === videoOutput, lens.shouldHold(adjusting: device?.isAdjustingExposure ?? false) { return }
+        // While the lens changes the viewfinder keeps its last picture; a film goes on.
+        let hold = output === videoOutput && lens.shouldHold(adjusting: device?.isAdjustingExposure ?? false)
         lock.lock()
         let separate = _recordOutputOn
-        if output === videoOutput {
+        if output === videoOutput && !hold {
             _latestFrame = image
             _frameSerial &+= 1
         }

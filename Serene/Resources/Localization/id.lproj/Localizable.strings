@@ -406,3 +406,5 @@
 "Sound" = "Suara";
 "Drag the picture to move the crop, pinch to zoom." = "Geser gambar buat pindah potongan, cubit buat zoom.";
 "Photo saved to the Serene album" = "Foto tersimpan di album Serene";
+"The camera doesn't answer (%@). Close Serene and open it again." = "Kamera tidak merespons (%@). Tutup Serene lalu buka lagi.";
+"Camera restarted (%@)" = "Kamera dinyalakan ulang (%@)";
